@@ -1,0 +1,391 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import {
+  __test,
+  apply,
+  applyDualModelProjection,
+  buildWorkerBrief,
+  dualModelProjectionDefinition,
+  formatRoute,
+  normalizeConfig,
+  parseDualCommand,
+  parseRouteSpec,
+} from '../index.js'
+
+function createFakeHarness({ config = {}, llmModels = null } = {}) {
+  const disposers = []
+  let projectionDef = null
+  let commandDef = null
+  let toolGuard = null
+  let toolDef = null
+  let promptSection = null
+  const fetchRoutes = new Map()
+  const activations = []
+  const logs = []
+
+  const sessionState = new WeakMap()
+  function foldSession(session) {
+    let state = dualModelProjectionDefinition.init()
+    for (const event of session.events) {
+      state = dualModelProjectionDefinition.apply(state, event)
+    }
+    sessionState.set(session, state)
+    return state
+  }
+
+  const ctx = {
+    logger: {
+      info: (m) => logs.push(['info', m]),
+      warn: (m) => logs.push(['warn', m]),
+    },
+    effect(fn) {
+      const gen = fn()
+      if (gen && typeof gen[Symbol.iterator] === 'function') {
+        for (const item of gen) {
+          if (typeof item === 'function') disposers.push(item)
+        }
+      }
+    },
+    get(name) {
+      if (name === 'llm' && llmModels !== null) {
+        return {
+          async listModels(provider) {
+            return (llmModels[provider] ?? []).map((id) => ({ id }))
+          },
+        }
+      }
+      return undefined
+    },
+    inject(deps, fn) {
+      if (deps.includes('connection')) {
+        const cCtx = {
+          connection: {
+            fetch: {
+              register(route) {
+                fetchRoutes.set(route.path, route)
+                return () => fetchRoutes.delete(route.path)
+              },
+            },
+          },
+          effect(fn2) {
+            const d = fn2()
+            if (typeof d === 'function') disposers.push(d)
+          },
+        }
+        fn(cCtx)
+      }
+    },
+    sessionProjections: {
+      async register(def) {
+        projectionDef = def
+        return { dispose() {} }
+      },
+      getProjections(session) {
+        const state = foldSession(session)
+        return {
+          values: {
+            [projectionDef.key]: projectionDef.wire.view(state),
+          },
+        }
+      },
+    },
+    commands: {
+      register(def) {
+        commandDef = def
+        return () => { commandDef = null }
+      },
+    },
+    tools: {
+      guard(fn) {
+        toolGuard = fn
+        return () => { toolGuard = null }
+      },
+      register(def) {
+        toolDef = def
+        return () => { toolDef = null }
+      },
+    },
+    systemPrompt: {
+      section(def) {
+        promptSection = def
+        return () => { promptSection = null }
+      },
+    },
+    subagents: {
+      async startActivation(spec) {
+        activations.push(spec)
+        return {
+          childId: `child-${activations.length}`,
+          result: Promise.resolve({
+            stopReason: spec._stopReason ?? 'completed',
+            output: [{ type: 'text', text: `done: ${spec.label}` }],
+          }),
+          async dispose() {},
+        }
+      },
+    },
+  }
+
+  function makeSession({ id = 'sess-1', origin = undefined } = {}) {
+    const events = []
+    return {
+      id,
+      header: origin ? { origin } : {},
+      events,
+      snapshotEvents() { return [...events] },
+    }
+  }
+
+  let seq = 0
+  async function runCommand(agent, rawInput) {
+    const commandId = `cmd-${++seq}`
+    agent.session.events.push({
+      seq,
+      type: 'command/run',
+      data: { commandId, name: 'dual', args: rawInput, source: { kind: 'user' } },
+    })
+    const result = await commandDef.handler({ commandId, agent, rawInput, attachments: [], signal: new AbortController().signal })
+    agent.session.events.push({
+      seq: ++seq,
+      type: 'command/done',
+      data: { commandId, kind: result.kind, text: result.text },
+    })
+    return result
+  }
+
+  function addUserMessage(agent, text) {
+    agent.session.events.push({
+      seq: ++seq,
+      type: 'user/message',
+      data: { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } },
+    })
+  }
+
+  return {
+    ctx,
+    config,
+    activations,
+    logs,
+    fetchRoutes,
+    makeSession,
+    runCommand,
+    addUserMessage,
+    getGuard: () => toolGuard,
+    getTool: () => toolDef,
+    getPrompt: () => promptSection,
+    getView: (session) => ctx.sessionProjections.getProjections(session).values.dualModel,
+    dispose: () => { for (const d of disposers.reverse()) d() },
+  }
+}
+
+test('parseRouteSpec & formatRoute handle provider/model[@effort] and objects', () => {
+  assert.deepEqual(parseRouteSpec('deepseek-official/deepseek-flash'), {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+  })
+  assert.deepEqual(parseRouteSpec('minimax-cn/MiniMax-M3@high'), {
+    provider: 'minimax-cn',
+    model: 'MiniMax-M3',
+    reasoningEffort: 'high',
+  })
+  assert.deepEqual(parseRouteSpec({ provider: 'a', model: 'b', effort: 'low' }), {
+    provider: 'a',
+    model: 'b',
+    reasoningEffort: 'low',
+  })
+  assert.equal(parseRouteSpec('invalid'), null)
+  assert.equal(parseRouteSpec('/model'), null)
+  assert.equal(parseRouteSpec('provider/'), null)
+  assert.equal(formatRoute({ provider: 'p', model: 'm', reasoningEffort: 'max' }), 'p/m@max')
+  assert.equal(formatRoute(null), '(未设置)')
+})
+
+test('normalizeConfig applies defaults and bounds', () => {
+  const cfg = normalizeConfig({
+    worker: 'minimax-cn/MiniMax-M3@high',
+    plannerReadOnly: false,
+    plannerAllowedTools: ['pwsh', 'pwsh', '  '],
+    workerTimeoutSec: 5,
+    maxWorkersPerTurn: 999,
+    defaultsFile: false,
+  })
+  assert.deepEqual(cfg.worker, { provider: 'minimax-cn', model: 'MiniMax-M3', reasoningEffort: 'high' })
+  assert.equal(cfg.plannerReadOnly, false)
+  assert.deepEqual(cfg.plannerAllowedTools, ['pwsh'])
+  assert.equal(cfg.workerTimeoutSec, 10)
+  assert.equal(cfg.maxWorkersPerTurn, 32)
+  assert.equal(cfg.defaultsFile, '')
+})
+
+test('parseDualCommand covers all subcommands', () => {
+  assert.deepEqual(parseDualCommand(''), { action: 'status' })
+  assert.deepEqual(parseDualCommand('status'), { action: 'status' })
+  assert.deepEqual(parseDualCommand('off'), { action: 'off' })
+  assert.deepEqual(parseDualCommand('on'), { action: 'on', worker: null, saveDefault: false })
+  assert.deepEqual(parseDualCommand('on p/m@low default'), {
+    action: 'on',
+    worker: { provider: 'p', model: 'm', reasoningEffort: 'low' },
+    saveDefault: true,
+  })
+  assert.deepEqual(parseDualCommand('worker p/m default'), {
+    action: 'worker',
+    worker: { provider: 'p', model: 'm' },
+    saveDefault: true,
+  })
+  assert.deepEqual(parseDualCommand('worker reset'), { action: 'worker_reset' })
+  assert.deepEqual(parseDualCommand('default p/m@high'), {
+    action: 'default',
+    worker: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+  })
+  assert.deepEqual(parseDualCommand('default reset'), { action: 'default_reset' })
+  assert.equal(parseDualCommand('bogus').action, 'invalid')
+})
+
+test('projection folds standard events purely and ignores failed commands', () => {
+  let state = dualModelProjectionDefinition.init()
+  const unchanged = applyDualModelProjection(state, { type: 'assistant/message', data: {} })
+  assert.equal(unchanged, state)
+
+  state = applyDualModelProjection(state, { type: 'command/run', data: { commandId: '1', name: 'dual', args: 'on p/m@high' } })
+  state = applyDualModelProjection(state, { type: 'command/done', data: { commandId: '1', kind: 'success' } })
+  assert.deepEqual(dualModelProjectionDefinition.wire.view(state), {
+    enabled: true,
+    planner: null,
+    worker: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+    dispatchCount: 0,
+  })
+
+  // Failed command must NOT overwrite worker or enabled
+  state = applyDualModelProjection(state, { type: 'command/run', data: { commandId: '2', name: 'dual', args: 'off' } })
+  state = applyDualModelProjection(state, { type: 'command/done', data: { commandId: '2', kind: 'error' } })
+  assert.equal(state.enabled, true)
+
+  state = applyDualModelProjection(state, { type: 'tool/call', data: { name: 'dispatch_worker' } })
+  const view = dualModelProjectionDefinition.wire.view(state)
+  assert.equal(view.dispatchCount, 1)
+  assert.deepEqual(__test.dualModelViewSchema.parse(view), view)
+  assert.deepEqual(__test.dualModelStateSchema.parse(state), state)
+})
+
+test('buildWorkerBrief includes task, files, and acceptance', () => {
+  const brief = buildWorkerBrief({
+    task: 'Create hello.txt',
+    files: ['tmp/hello.txt'],
+    acceptance: 'File exists and contains timestamp',
+  })
+  assert.match(brief, /Create hello\.txt/)
+  assert.match(brief, /tmp\/hello\.txt/)
+  assert.match(brief, /File exists and contains timestamp/)
+})
+
+test('apply wires command, read-only guard, dispatch_worker, and default persistence', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dual-orch-'))
+  const defaultsFile = join(dir, 'defaults.json')
+  try {
+    const h = createFakeHarness({
+      llmModels: {
+        'deepseek-official': ['deepseek-flash'],
+        'minimax-cn': ['MiniMax-M3'],
+      },
+    })
+    await apply(h.ctx, {
+      worker: 'deepseek-official/deepseek-flash',
+      plannerAllowedTools: ['pwsh'],
+      maxWorkersPerTurn: 2,
+      defaultsFile,
+    })
+
+    let activeModel = { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const root = {
+      session: h.makeSession({ id: 'root-1' }),
+      model: {
+        current: () => ({ ...activeModel }),
+        select: (sel) => { activeModel = { ...sel } },
+      },
+    }
+    const child = { session: h.makeSession({ id: 'child-1', origin: 'subagent' }) }
+
+    // Disabled by default: write allowed, dispatch_worker blocked
+    assert.equal(h.getGuard()({ agent: root, name: 'write' }), undefined)
+    assert.match(String(h.getGuard()({ agent: root, name: 'dispatch_worker' })), /未开启/)
+
+    // Enable dual-model mode
+    const onRes = await h.runCommand(root, 'on')
+    assert.equal(onRes.kind, 'success')
+    assert.equal(h.getView(root.session).enabled, true)
+
+    // Root planner is read-only (except plannerAllowedTools=['pwsh'] and dispatch_worker)
+    assert.match(String(h.getGuard()({ agent: root, name: 'write' })), /只读护栏/)
+    assert.match(String(h.getGuard()({ agent: root, name: 'edit' })), /只读护栏/)
+    assert.equal(h.getGuard()({ agent: root, name: 'pwsh' }), undefined)
+    assert.equal(h.getGuard()({ agent: root, name: 'dispatch_worker' }), undefined)
+
+    // Subagent worker is NEVER blocked
+    assert.equal(h.getGuard()({ agent: child, name: 'write' }), undefined)
+    assert.equal(h.getGuard()({ agent: child, name: 'edit' }), undefined)
+
+    // Reject unknown model route
+    const badRes = await h.runCommand(root, 'worker deepseek-official/no-such-model')
+    assert.equal(badRes.kind, 'error')
+
+    // Set worker AND persist as default for new sessions
+    const setRes = await h.runCommand(root, 'worker minimax-cn/MiniMax-M3 default')
+    assert.equal(setRes.kind, 'success')
+    const persisted = JSON.parse(readFileSync(defaultsFile, 'utf8'))
+    assert.deepEqual(persisted.worker, { provider: 'minimax-cn', model: 'MiniMax-M3' })
+
+    // Dispatch worker uses chosen model and spawns isolated subagent
+    h.addUserMessage(root, 'do task 1')
+    const tool = h.getTool()
+    const out1 = await tool.execute(
+      { task: 'write hello', title: 'Write hello', files: ['hello.txt'], acceptance: 'exists' },
+      { agent: root, signal: new AbortController().signal },
+    )
+    assert.equal(out1.worker, 'minimax-cn/MiniMax-M3')
+    assert.equal(out1.stopReason, 'completed')
+    assert.equal(h.activations.length, 1)
+    assert.equal(h.activations[0].provider, 'spawn')
+    assert.equal(h.activations[0].delivery, 'caller')
+    assert.deepEqual(h.activations[0].agentOptions, { provider: 'minimax-cn', model: 'MiniMax-M3' })
+
+    // Second dispatch allowed, third hits maxWorkersPerTurn=2
+    await tool.execute({ task: 'second' }, { agent: root, signal: new AbortController().signal })
+    await assert.rejects(
+      () => tool.execute({ task: 'third' }, { agent: root, signal: new AbortController().signal }),
+      /上限/,
+    )
+
+    // New user message resets turn budget
+    h.addUserMessage(root, 'do task 2')
+    const out3 = await tool.execute({ task: 'after reset' }, { agent: root, signal: new AbortController().signal })
+    assert.equal(out3.stopReason, 'completed')
+
+    // Defaults HTTP route GET & POST
+    const defaultsRoute = h.fetchRoutes.get('/api/dual-orchestrator/defaults')
+    assert.ok(defaultsRoute)
+    const getResp = await defaultsRoute.fetch(new Request('http://local/api/dual-orchestrator/defaults', { method: 'GET' }))
+    const getJson = await getResp.json()
+    assert.equal(getJson.ok, true)
+    assert.deepEqual(getJson.value.worker, { provider: 'minimax-cn', model: 'MiniMax-M3' })
+
+    // Set separated planner model AND persist default
+    const planRes = await h.runCommand(root, 'planner minimax-cn/MiniMax-M3 default')
+    assert.equal(planRes.kind, 'success')
+    assert.deepEqual(activeModel, { provider: 'minimax-cn', model: 'MiniMax-M3' })
+    assert.deepEqual(h.getView(root.session).planner, { provider: 'minimax-cn', model: 'MiniMax-M3' })
+
+    // Off restores single-model behavior AND original DSH model
+    await h.runCommand(root, 'off')
+    assert.equal(h.getView(root.session).enabled, false)
+    assert.deepEqual(activeModel, { provider: 'deepseek-official', model: 'deepseek-flash' })
+    assert.equal(h.getGuard()({ agent: root, name: 'write' }), undefined)
+
+    h.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

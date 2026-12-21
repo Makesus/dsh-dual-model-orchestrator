@@ -1,0 +1,11 @@
+- insert:
+    - id: dual-model-orchestrator
+      name: '@local/dual-model-orchestrator'
+      config:
+        worker:
+          provider: deepseek-official
+          model: deepseek-flash
+        plannerReadOnly: true
+        plannerAllowedTools: []
+        workerTimeoutSec: 900
+        maxWorkersPerTurn: 8

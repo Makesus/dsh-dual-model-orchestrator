@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Dual-Model Orchestrator",
+    "description": "Adds planner and worker model selectors to the composer toolbar. When enabled, the session model acts as a read-only planner and dispatches self-contained tasks to the selected worker model subagent via dispatch_worker, with an option to persist the default worker model for new sessions.",
+    "detail": "docs/DETAIL.md"
+  }
+}
