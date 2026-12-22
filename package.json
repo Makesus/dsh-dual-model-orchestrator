@@ -4,15 +4,35 @@
   "private": true,
   "type": "module",
   "description": "Dual-model planner/worker orchestration for DeepSeek Harness with composer model selectors and persistent default worker selection.",
+  "license": "MIT",
+  "author": {
+    "name": "Makesus",
+    "url": "https://github.com/Makesus"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Makesus/dsh-dual-model-orchestrator.git"
+    "url": "git+https://github.com/Makesus/dsh-dual-model-orchestrator.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Makesus/dsh-dual-model-orchestrator/issues"
   },
   "homepage": "https://github.com/Makesus/dsh-dual-model-orchestrator#readme",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "dual-model",
+    "orchestrator",
+    "planner",
+    "worker",
+    "subagent"
+  ],
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -24,10 +44,21 @@
     "docs",
     "icon.svg",
     "README.md",
+    "README_ZH.md",
+    "LICENSE",
+    "compatibility.json",
     "test"
   ],
   "engines": {
+    "node": "^22.19.0 || >=24",
     "dsh": "^0.3.0-rc.4"
+  },
+  "scripts": {
+    "test": "node --test test/orchestrator.test.mjs",
+    "verify:plugin-meta": "node --test scripts/plugin-meta.test.mjs",
+    "verify:readme": "node --test scripts/readme-version.test.mjs",
+    "verify:compatibility": "node --test scripts/compatibility.test.mjs",
+    "verify": "node --test test/orchestrator.test.mjs scripts/plugin-meta.test.mjs scripts/readme-version.test.mjs scripts/compatibility.test.mjs"
   },
   "dsh": {
     "bundle": {
