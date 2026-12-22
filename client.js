@@ -78,10 +78,15 @@ window.__ModuleLoader__.load({
 
     /* Surface tokens match DSH's native MenuSurface & ModelSelect.module.css */
     const CSS = [
-      /* While dual-model mode is enabled, hide ONLY DSH's native model selector trigger in the same toolbar row */
-      'div:has(> .dsh-dm-group-enabled) [style*="--dsh-model-anchor"],',
-      'div:has(> div > .dsh-dm-group-enabled) [style*="--dsh-model-anchor"],',
-      'div:has(> div > div > .dsh-dm-group-enabled) [style*="--dsh-model-anchor"]{display:none!important}',
+      /* While dual-model mode is enabled, hide ONLY DSH's native model selector trigger in the same toolbar row (unless Claude theme is active, where both controls stay linked) */
+      'body:not([data-dsh-claude-style]) div:has(> .dsh-dm-group-enabled) [style*="--dsh-model-anchor"],',
+      'body:not([data-dsh-claude-style]) div:has(> div > .dsh-dm-group-enabled) [style*="--dsh-model-anchor"],',
+      'body:not([data-dsh-claude-style]) div:has(> div > div > .dsh-dm-group-enabled) [style*="--dsh-model-anchor"]{display:none!important}',
+      /* Claude theme (dsh-claude-style) footer alignment */
+      'body[data-dsh-claude-style] .dsh-dm-group{gap:2px;flex:0 0 auto;height:var(--dsh-claude-footer-control-height,28px)}',
+      'body[data-dsh-claude-style] .dsh-dm-chip{height:var(--dsh-claude-footer-control-height,28px);padding:0 7px;border-radius:6px;font-size:calc(12.5px * var(--dsh-claude-interface-font-scale,1))}',
+      'body[data-dsh-claude-style] .dsh-dm-sep{height:13px;margin:0 2px;background:var(--dsw-alias-border-l2)}',
+      'body[data-dsh-claude-style] .dsh-dm-group-enabled{padding-right:4px;margin-right:2px;border-right:1px solid var(--dsw-alias-border-l2)}',
       '.dsh-dm-group{display:inline-flex;align-items:center;gap:2px;min-width:0}',
       '.dsh-dm-chip{display:inline-flex;align-items:center;gap:5px;height:28px;min-width:0;padding:0 8px;',
       'border:none;border-radius:var(--dsw-radius-sm);outline:none;background:transparent;',
@@ -231,6 +236,15 @@ window.__ModuleLoader__.load({
       return route.reasoningEffort
         ? route.provider + '/' + route.model + '@' + route.reasoningEffort
         : route.provider + '/' + route.model;
+    }
+
+    function routeKeyOf(route) {
+      if (!route || !route.provider || !route.model) return '';
+      return formatRouteArg(route);
+    }
+
+    function routesMatch(a, b) {
+      return routeKeyOf(a) === routeKeyOf(b);
     }
 
     function plannerSelectionOf(catalogValue, projection) {
@@ -765,6 +779,11 @@ window.__ModuleLoader__.load({
 
         const plannerRef = React.useRef(null);
         const workerRef = React.useRef(null);
+        const prevSessionIdRef = React.useRef(sessionId);
+        const prevEnabledRef = React.useRef(false);
+        const prevNativeKeyRef = React.useRef('');
+        const pendingDualKeyRef = React.useRef('');
+        const enforcedSessionKeyRef = React.useRef('');
 
         React.useEffect(() => catalog.subscribe(rerender), [catalog, rerender]);
         React.useEffect(() => defaults.subscribe(rerender), [defaults, rerender]);
@@ -774,26 +793,119 @@ window.__ModuleLoader__.load({
           void defaults.load();
         }, [catalog, defaults]);
 
-        if (addressedChild || listedChild) return null;
-
         const catalogState = catalog.get();
         const catalogValue = catalogState.value;
         const defaultsState = defaults.get();
         const enabled = Boolean(dualProjection && dualProjection.enabled);
-        const plannerRoute = (dualProjection && dualProjection.planner)
+        const nativeModelRoute = plannerSelectionOf(catalogValue, modelProjection);
+        const dualPlannerRoute = (dualProjection && dualProjection.planner)
           ? dualProjection.planner
-          : defaultsState.effectiveDefaultPlanner || plannerSelectionOf(catalogValue, modelProjection);
+          : defaultsState.effectiveDefaultPlanner;
+        const plannerRoute = dualPlannerRoute || nativeModelRoute;
         const workerRoute = (dualProjection && dualProjection.worker)
           ? dualProjection.worker
           : defaultsState.effectiveDefault;
+
+        const nativeKey = routeKeyOf(nativeModelRoute);
+        const dualPlannerKey = routeKeyOf(dualPlannerRoute);
+
+        // Two-way sync between dual-model planner and DSH/Claude-theme model selector.
+        // Dual-model is primary on enable/resume; user changes from the theme pill sync back to `/dual planner`.
+        React.useEffect(() => {
+          if (addressedChild || listedChild) return;
+
+          const sessionChanged = prevSessionIdRef.current !== sessionId;
+          if (sessionChanged) {
+            prevSessionIdRef.current = sessionId;
+            prevEnabledRef.current = enabled;
+            prevNativeKeyRef.current = nativeKey;
+            pendingDualKeyRef.current = '';
+            enforcedSessionKeyRef.current = '';
+          }
+
+          const wasEnabled = prevEnabledRef.current;
+          const prevNativeKey = prevNativeKeyRef.current;
+          prevEnabledRef.current = enabled;
+          prevNativeKeyRef.current = nativeKey;
+
+          if (!enabled) {
+            enforcedSessionKeyRef.current = '';
+            return;
+          }
+
+          // Clear pending echo guard once modelSelection catches up
+          if (pendingDualKeyRef.current !== '' && nativeKey === pendingDualKeyRef.current) {
+            pendingDualKeyRef.current = '';
+            return;
+          }
+
+          // 1. On initial mount / session switch / enabling dual-model: dual-model planner is primary
+          if (!wasEnabled || sessionChanged || prevNativeKey === '') {
+            if (dualPlannerRoute && nativeKey !== dualPlannerKey) {
+              const enforceToken = sessionId + '|' + dualPlannerKey;
+              if (enforcedSessionKeyRef.current !== enforceToken) {
+                enforcedSessionKeyRef.current = enforceToken;
+                pendingDualKeyRef.current = dualPlannerKey;
+                void selectPlannerModel(ctx, sessionId, dualPlannerRoute).catch(() => {
+                  pendingDualKeyRef.current = '';
+                });
+              }
+            }
+            return;
+          }
+
+          // 2. While already in dual-model mode: user changed model via Claude-theme / native selector
+          if (
+            nativeModelRoute
+            && nativeKey !== ''
+            && nativeKey !== prevNativeKey
+            && nativeKey !== pendingDualKeyRef.current
+            && !routesMatch(nativeModelRoute, dualPlannerRoute)
+            && !saving
+          ) {
+            const line = '/dual planner ' + formatRouteArg(nativeModelRoute);
+            pendingDualKeyRef.current = nativeKey;
+            void runCommand(ctx, sessionId, line)
+              .catch(() => {
+                // ignore background sync failure; keep UI usable
+              })
+              .finally(() => {
+                if (pendingDualKeyRef.current === nativeKey) {
+                  pendingDualKeyRef.current = '';
+                }
+              });
+          }
+        }, [
+          addressedChild,
+          listedChild,
+          sessionId,
+          enabled,
+          nativeKey,
+          dualPlannerKey,
+          nativeModelRoute,
+          dualPlannerRoute,
+          saving,
+          ctx,
+        ]);
+
+        if (addressedChild || listedChild) return null;
 
         const handleToggle = () => {
           if (saving) return;
           setError(null);
           setSaving(true);
+          if (!enabled && dualPlannerKey !== '') {
+            pendingDualKeyRef.current = dualPlannerKey;
+          } else {
+            pendingDualKeyRef.current = '';
+            enforcedSessionKeyRef.current = '';
+          }
           const line = enabled ? '/dual off' : '/dual on';
           runCommand(ctx, sessionId, line)
-            .catch((err) => { setError(err instanceof Error ? err.message : String(err)); })
+            .catch((err) => {
+              pendingDualKeyRef.current = '';
+              setError(err instanceof Error ? err.message : String(err));
+            })
             .finally(() => { setSaving(false); });
         };
 
@@ -811,13 +923,19 @@ window.__ModuleLoader__.load({
         const handlePickPlanner = (route) => {
           setSaving(true);
           setError(null);
+          const pickedKey = routeKeyOf(route);
+          pendingDualKeyRef.current = pickedKey;
+          enforcedSessionKeyRef.current = sessionId + '|' + pickedKey;
           const line = '/dual planner ' + formatRouteArg(route) + (savePlannerAsDefault ? ' default' : '');
           runCommand(ctx, sessionId, line)
             .then(() => {
               if (savePlannerAsDefault) defaults.setLocalPlanner(route);
               setOpenMenu(null);
             })
-            .catch((err) => { setError(err instanceof Error ? err.message : String(err)); })
+            .catch((err) => {
+              pendingDualKeyRef.current = '';
+              setError(err instanceof Error ? err.message : String(err));
+            })
             .finally(() => { setSaving(false); });
         };
 
