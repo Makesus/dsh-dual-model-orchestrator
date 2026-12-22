@@ -10,10 +10,15 @@ import {
   applyDualModelProjection,
   buildWorkerBrief,
   dualModelProjectionDefinition,
+  effectiveRoute,
+  explainDelegationRefusal,
   formatRoute,
+  isFallbackFailureCode,
+  isHostDepthRefusal,
   normalizeConfig,
   parseDualCommand,
   parseRouteSpec,
+  selectFallbackRoute,
 } from '../index.js'
 
 function createFakeHarness({ config = {}, llmModels = null } = {}) {
@@ -388,4 +393,160 @@ test('apply wires command, read-only guard, dispatch_worker, and default persist
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('fallback selection rules match dsh-agent-teams invariants', () => {
+  assert.equal(isFallbackFailureCode('QUOTA'), true)
+  assert.equal(isFallbackFailureCode('RATE_LIMIT'), true)
+  assert.equal(isFallbackFailureCode('ACCOUNT_QUOTA'), true)
+  assert.equal(isFallbackFailureCode('ACCOUNT_TOKEN_INVALID'), true)
+  assert.equal(isFallbackFailureCode('UNKNOWN_RANDOM_ERROR'), false)
+
+  const primary = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' }
+  const fallback = { provider: 'openai', model: 'gpt-5.5' }
+
+  const switched = selectFallbackRoute(primary, fallback, 'RATE_LIMIT', false)
+  assert.equal(switched.retry, true)
+  assert.equal(switched.switched, true)
+  assert.deepEqual(switched.selection, { provider: 'openai', model: 'gpt-5.5' })
+
+  // Never retry twice
+  const second = selectFallbackRoute(switched.selection, fallback, 'RATE_LIMIT', true)
+  assert.equal(second.retry, false)
+  assert.equal(second.switched, true)
+
+  // Never fallback on non-recoverable code
+  const nonRecoverable = selectFallbackRoute(primary, fallback, 'BAD_REQUEST', false)
+  assert.equal(nonRecoverable.retry, false)
+  assert.equal(nonRecoverable.switched, false)
+
+  // Never fallback to identical route
+  const same = selectFallbackRoute(primary, { provider: 'deepseek-official', model: 'deepseek-flash' }, 'QUOTA', false)
+  assert.equal(same.retry, false)
+
+  // effectiveRoute drops primary reasoningEffort when fallback is active
+  assert.deepEqual(effectiveRoute(primary, true), { provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.deepEqual(effectiveRoute(primary, false), primary)
+
+  // normalizeConfig strips reasoningEffort from fallback
+  const cfg = normalizeConfig({ fallback: 'openai/gpt-5.5@high', defaultsFile: false })
+  assert.deepEqual(cfg.fallback, { provider: 'openai', model: 'gpt-5.5' })
+})
+
+test('explainDelegationRefusal translates Host SubagentDepthError into actionable message', () => {
+  const depthErr = Object.assign(new Error('depth exceeded'), {
+    name: 'SubagentDepthError',
+    attemptedDepth: 2,
+    maxDepth: 1,
+  })
+  assert.equal(isHostDepthRefusal(depthErr), true)
+  const translated = explainDelegationRefusal(depthErr)
+  assert.match(translated.message, /递归深度 2/)
+  assert.match(translated.message, /上限为 1/)
+  assert.match(translated.message, /subagent\.maxDepth/)
+
+  const other = new Error('network down')
+  assert.equal(isHostDepthRefusal(other), false)
+  assert.equal(explainDelegationRefusal(other), other)
+})
+
+test('dispatch_worker performs one-shot fallback without leaking primary reasoningEffort and reports active route', async () => {
+  const h = createFakeHarness({
+    llmModels: {
+      'deepseek-official': ['deepseek-flash'],
+      'minimax-cn': ['MiniMax-M3'],
+    },
+  })
+  let callIndex = 0
+  h.ctx.subagents.startActivation = async (spec) => {
+    h.activations.push(spec)
+    callIndex += 1
+    if (callIndex === 1) {
+      return {
+        childId: 'child-primary',
+        result: Promise.resolve({
+          stopReason: 'error',
+          diagnostic: 'provider returned RATE_LIMIT',
+          output: [{ type: 'text', text: 'rate limited' }],
+        }),
+        async dispose() {},
+      }
+    }
+    return {
+      childId: 'child-fallback',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [{ type: 'text', text: 'completed on fallback' }],
+      }),
+      async dispose() {},
+    }
+  }
+
+  await apply(h.ctx, {
+    worker: 'deepseek-official/deepseek-flash@high',
+    fallback: 'minimax-cn/MiniMax-M3',
+    defaultsFile: false,
+  })
+
+  const root = { session: h.makeSession({ id: 'root-fb' }) }
+  await h.runCommand(root, 'on')
+  h.addUserMessage(root, 'run with fallback')
+  const tool = h.getTool()
+  const out = await tool.execute({ task: 'do work' }, { agent: root, signal: new AbortController().signal })
+
+  assert.equal(h.activations.length, 2)
+  assert.deepEqual(h.activations[0].agentOptions, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    reasoningEffort: 'high',
+  })
+  // Fallback must NOT inherit primary reasoningEffort
+  assert.deepEqual(h.activations[1].agentOptions, {
+    provider: 'minimax-cn',
+    model: 'MiniMax-M3',
+  })
+  assert.equal(out.worker, 'minimax-cn/MiniMax-M3')
+  assert.equal(out.requestedWorker, 'deepseek-official/deepseek-flash@high')
+  assert.equal(out.fallbackUsed, true)
+  assert.equal(out.fallbackReason, 'RATE_LIMIT')
+  assert.equal(out.stopReason, 'completed')
+
+  h.dispose()
+})
+
+test('validateRoute runs resolveCallConfig, normalizes default effort sentinel, and lists available models', async () => {
+  const seenConfigs = []
+  const h = createFakeHarness()
+  h.ctx.get = (name) => {
+    if (name !== 'llm') return undefined
+    return {
+      async listModels() {
+        return [{ id: 'model-a' }, { id: 'model-b' }]
+      },
+      async resolveCallConfig(cfg) {
+        seenConfigs.push(cfg)
+        if (cfg.reasoningEffort === 'ultra') {
+          throw Object.assign(new Error('unsupported effort'), { code: 'INVALID_CONFIG' })
+        }
+        return cfg
+      },
+    }
+  }
+
+  await apply(h.ctx, { defaultsFile: false })
+  const root = { session: h.makeSession({ id: 'root-val' }) }
+
+  const missing = await h.runCommand(root, 'worker p/nope')
+  assert.equal(missing.kind, 'error')
+  assert.match(missing.text, /model-a, model-b/)
+
+  const badEffort = await h.runCommand(root, 'worker p/model-a@ultra')
+  assert.equal(badEffort.kind, 'error')
+  assert.match(badEffort.text, /INVALID_CONFIG/)
+
+  const defaultEffort = await h.runCommand(root, 'worker p/model-a@default')
+  assert.equal(defaultEffort.kind, 'success')
+  assert.deepEqual(seenConfigs.at(-1), { provider: 'p', model: 'model-a' })
+
+  h.dispose()
 })

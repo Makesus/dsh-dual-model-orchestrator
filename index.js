@@ -56,12 +56,111 @@ const DEFAULT_DENIED_PLANNER_TOOLS = Object.freeze([
 const DEFAULT_CONFIG = Object.freeze({
   planner: null,
   worker: null,
+  fallback: null,
   plannerReadOnly: true,
   plannerAllowedTools: Object.freeze([]),
   workerTimeoutSec: 900,
   maxWorkersPerTurn: 8,
   defaultsFile: '',
 })
+
+/** Recoverable provider failure codes eligible for one-shot fallback switching. */
+export const FALLBACK_FAILURE_CODES = new Set([
+  'QUOTA',
+  'RATE_LIMIT',
+  'AUTH',
+  'MISSING_CREDENTIAL',
+  'NO_ADAPTER',
+  'ACCOUNT_QUOTA',
+  'ACCOUNT_TOKEN_INVALID',
+  'ACCOUNT_SIGN_IN_REQUIRED',
+])
+
+export function isFallbackFailureCode(code) {
+  return typeof code === 'string' && FALLBACK_FAILURE_CODES.has(code)
+}
+
+/**
+ * Pure one-shot fallback route selector (aligned with dsh-agent-teams rules).
+ * Effort IDs belong to the primary provider/model capability, so fallback
+ * routes intentionally omit `reasoningEffort` and use the target model default.
+ */
+export function selectFallbackRoute(current, fallback, failureCode, alreadySwitched) {
+  if (alreadySwitched || !fallback || !isFallbackFailureCode(failureCode)) {
+    return { retry: false, switched: Boolean(alreadySwitched), selection: current }
+  }
+  if (current && current.provider === fallback.provider && current.model === fallback.model) {
+    return { retry: false, switched: false, selection: current }
+  }
+  return {
+    retry: true,
+    switched: true,
+    selection: { provider: fallback.provider, model: fallback.model },
+  }
+}
+
+/**
+ * Return the active route metadata for status/output reporting.
+ * Never attributes the primary model's `reasoningEffort` to a fallback route.
+ */
+export function effectiveRoute(route, fallbackActive = false) {
+  if (!route) return null
+  if (fallbackActive) return { provider: route.provider, model: route.model }
+  return route.reasoningEffort
+    ? { provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort }
+    : { provider: route.provider, model: route.model }
+}
+
+function nonNegativeInteger(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+/** Duck-type the Host `SubagentDepthError` refusal without importing host internals. */
+export function isHostDepthRefusal(error) {
+  if (error === null || typeof error !== 'object') return false
+  return error.name === 'SubagentDepthError'
+    && nonNegativeInteger(error.attemptedDepth) !== undefined
+    && nonNegativeInteger(error.maxDepth) !== undefined
+}
+
+/** Rewrite a Host depth refusal into an actionable error message. */
+export function explainDelegationRefusal(error) {
+  if (!isHostDepthRefusal(error)) return error
+  const detail = error instanceof Error ? error.message : String(error)
+  return new Error(
+    `工作模型启动失败：宿主拒绝了递归深度 ${error.attemptedDepth}（当前上限为 ${error.maxDepth}）。`
+    + `请在 插件 → Subagent → Limits（或配置 subagent.maxDepth）中将上限至少调高至 ${error.attemptedDepth}。（host: ${detail}）`,
+    { cause: error },
+  )
+}
+
+function extractFailureCode(errorOrResult) {
+  if (!errorOrResult || typeof errorOrResult !== 'object') return ''
+  if (typeof errorOrResult.code === 'string' && errorOrResult.code.trim() !== '') {
+    return errorOrResult.code.trim()
+  }
+  if (typeof errorOrResult.error?.code === 'string' && errorOrResult.error.code.trim() !== '') {
+    return errorOrResult.error.code.trim()
+  }
+  if (typeof errorOrResult.diagnostic === 'string') {
+    const match = errorOrResult.diagnostic.match(/\b(ACCOUNT_QUOTA|ACCOUNT_TOKEN_INVALID|ACCOUNT_SIGN_IN_REQUIRED|MISSING_CREDENTIAL|RATE_LIMIT|NO_ADAPTER|QUOTA|AUTH)\b/)
+    if (match) return match[1]
+  }
+  if (typeof errorOrResult.message === 'string') {
+    const match = errorOrResult.message.match(/\b(ACCOUNT_QUOTA|ACCOUNT_TOKEN_INVALID|ACCOUNT_SIGN_IN_REQUIRED|MISSING_CREDENTIAL|RATE_LIMIT|NO_ADAPTER|QUOTA|AUTH)\b/)
+    if (match) return match[1]
+  }
+  return ''
+}
+
+function describeRouteFailure(provider, model, error) {
+  const message = error instanceof Error ? error.message : String(error)
+  const code = extractFailureCode(error)
+  const hint = code === 'UNKNOWN_MODEL' || code === 'NO_ADAPTER' || code === 'INVALID_CONFIG'
+    ? ' 请检查服务商与模型 ID 是否匹配，以及该推理强度是否受目标模型支持。'
+    : ''
+  return `无法使用模型路由 "${provider}/${model}"：${message}${code ? ` (code ${code})` : ''}。${hint}`
+}
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -141,6 +240,9 @@ export function normalizeConfig(raw) {
   const input = isRecord(raw) ? raw : {}
   const planner = parseRouteSpec(input.planner)
   const worker = parseRouteSpec(input.worker)
+  const rawFallback = parseRouteSpec(input.fallback)
+  // Fallback routes never carry over a primary reasoningEffort.
+  const fallback = rawFallback ? { provider: rawFallback.provider, model: rawFallback.model } : null
   const plannerAllowedTools = Array.isArray(input.plannerAllowedTools)
     ? [...new Set(input.plannerAllowedTools.filter(item => typeof item === 'string' && item.trim() !== '').map(item => item.trim()))]
     : []
@@ -150,6 +252,7 @@ export function normalizeConfig(raw) {
   return {
     planner,
     worker,
+    fallback,
     plannerReadOnly: typeof input.plannerReadOnly === 'boolean' ? input.plannerReadOnly : DEFAULT_CONFIG.plannerReadOnly,
     plannerAllowedTools,
     workerTimeoutSec: integerOr(input.workerTimeoutSec, DEFAULT_CONFIG.workerTimeoutSec, 10, 7200),
@@ -449,7 +552,7 @@ const PLANNER_GUIDANCE_TEXT = [
   'DUAL-MODEL ORCHESTRATOR',
   `This session may enable dual-model mode via /dual on (or the composer toggle).`,
   `When dual-model mode is ENABLED, you are the read-only PLANNER: file-writing, command-execution, and generic subagent tools are blocked by guard. Investigate with read-only tools, design the plan, and call \`${TOOL_NAME}\` with a self-contained brief (task, relevant files, and acceptance criteria) to delegate execution to the user-selected worker model.`,
-  `Review the worker's returned output and evidence carefully. If criteria are not met, dispatch a targeted follow-up brief. Never claim completion without evidence from the worker report.`,
+  `Review the worker's returned output and evidence carefully. Always check the returned \`worker\` (and \`fallbackUsed\` when present) so you accurately report which model executed the task. If criteria are not met, dispatch a targeted follow-up brief. Never claim completion without evidence from the worker report.`,
   `When dual-model mode is DISABLED, work normally as a single model and do not call \`${TOOL_NAME}\`.`,
 ].join('\n')
 
@@ -459,6 +562,9 @@ const DISPATCH_OUTPUT_SCHEMA = {
   properties: {
     childId: { type: 'string' },
     worker: { type: 'string' },
+    requestedWorker: { type: 'string' },
+    fallbackUsed: { type: 'boolean' },
+    fallbackReason: { type: 'string' },
     stopReason: { type: 'string' },
     diagnostic: { type: 'string' },
     output: { type: 'string' },
@@ -591,22 +697,52 @@ export async function apply(ctx, rawConfig) {
     return null
   }
 
-  async function validateRoute(route) {
-    const llm = ctx.get?.('llm')
-    if (!llm || typeof llm.listModels !== 'function') return { ok: true }
-    try {
-      const models = await llm.listModels(route.provider)
-      if (Array.isArray(models) && models.length > 0) {
-        const matched = models.find(item => item.id === route.model)
-        if (!matched) {
-          return { ok: false, message: `服务商 "${route.provider}" 的模型列表中未找到 "${route.model}"。` }
-        }
-      }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      logWarn(`route validation skipped for ${formatRoute(route)}: ${msg}`)
+  function normalizeRouteEffort(route) {
+    if (!route) return null
+    if (!route.reasoningEffort || route.reasoningEffort === 'default') {
+      return { provider: route.provider, model: route.model }
     }
-    return { ok: true }
+    return { provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort }
+  }
+
+  async function validateRoute(route, signal) {
+    if (signal?.aborted === true) {
+      return { ok: false, message: '模型路由校验已取消。' }
+    }
+    const llm = ctx.get?.('llm')
+    if (!llm) return { ok: true }
+    const normalized = normalizeRouteEffort(route)
+    if (typeof llm.listModels === 'function') {
+      try {
+        const models = await llm.listModels(normalized.provider, signal)
+        if (Array.isArray(models) && models.length > 0) {
+          const matched = models.find(item => item.id === normalized.model)
+          if (!matched) {
+            const available = models.slice(0, 8).map(item => item.id).join(', ')
+            const suffix = available ? `（可用：${available}${models.length > 8 ? '，…' : ''}）` : ''
+            return {
+              ok: false,
+              message: `服务商 "${normalized.provider}" 的模型列表中未找到 "${normalized.model}"${suffix}。`,
+            }
+          }
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        logWarn(`route validation skipped for ${formatRoute(normalized)}: ${msg}`)
+      }
+    }
+    if (typeof llm.resolveCallConfig === 'function') {
+      try {
+        await llm.resolveCallConfig({
+          provider: normalized.provider,
+          model: normalized.model,
+          ...(normalized.reasoningEffort ? { reasoningEffort: normalized.reasoningEffort } : {}),
+        }, signal)
+      } catch (error) {
+        return { ok: false, message: describeRouteFailure(normalized.provider, normalized.model, error) }
+      }
+    }
+    return { ok: true, route: normalized }
   }
 
   function statusSummary(session) {
@@ -619,6 +755,7 @@ export async function apply(ctx, rawConfig) {
       `双模型模式：${st.enabled ? '已开启（规划只读）' : '已关闭'}`,
       `当前规划模型：${formatRoute(effectivePlanner)}（来源：${pSource}）`,
       `当前工作模型：${formatRoute(effectiveWorker)}（来源：${wSource}）`,
+      `回退工作模型：${formatRoute(config.fallback)}`,
       `默认规划模型：${formatRoute(effectiveDefaultPlanner())}`,
       `默认工作模型：${formatRoute(effectiveDefaultWorker())}`,
       `本会话已派工：${st.dispatchCount} 次`,
@@ -634,7 +771,7 @@ export async function apply(ctx, rawConfig) {
       name: COMMAND_NAME,
       description: '控制双模型编排（规划模型 + 工作模型派工）：on / off / planner / worker / default / status',
       input: { hint: 'on [route] | off | planner <route|reset> [default] | worker <route|reset> [default] | default <route|reset> | status' },
-      handler: async ({ agent, rawInput }) => {
+      handler: async ({ agent, rawInput, signal }) => {
         if (!isRootAgent(agent)) {
           return { kind: 'error', text: '双模型编排仅支持在根会话中切换，子代理会话不可修改。' }
         }
@@ -688,52 +825,54 @@ export async function apply(ctx, rawConfig) {
           }
         }
         if (parsed.action === 'default_planner') {
-          const check = await validateRoute(parsed.planner)
+          const check = await validateRoute(parsed.planner, signal)
           if (!check.ok) return { kind: 'error', text: check.message }
-          setSavedDefaultPlanner(parsed.planner)
-          return { kind: 'success', text: `已将新会话默认规划模型设为：${formatRoute(parsed.planner)}。` }
+          setSavedDefaultPlanner(check.route ?? parsed.planner)
+          return { kind: 'success', text: `已将新会话默认规划模型设为：${formatRoute(check.route ?? parsed.planner)}。` }
         }
         if (parsed.action === 'default') {
-          const check = await validateRoute(parsed.worker)
+          const check = await validateRoute(parsed.worker, signal)
           if (!check.ok) return { kind: 'error', text: check.message }
-          setSavedDefaultWorker(parsed.worker)
-          return { kind: 'success', text: `已将新会话默认工作模型设为：${formatRoute(parsed.worker)}。` }
+          setSavedDefaultWorker(check.route ?? parsed.worker)
+          return { kind: 'success', text: `已将新会话默认工作模型设为：${formatRoute(check.route ?? parsed.worker)}。` }
         }
         if (parsed.action === 'planner') {
-          const check = await validateRoute(parsed.planner)
+          const check = await validateRoute(parsed.planner, signal)
           if (!check.ok) return { kind: 'error', text: check.message }
-          const saved = parsed.saveDefault ? setSavedDefaultPlanner(parsed.planner) : false
+          const resolvedPlanner = check.route ?? parsed.planner
+          const saved = parsed.saveDefault ? setSavedDefaultPlanner(resolvedPlanner) : false
           const st = getSessionState(agent.session)
           if (st.enabled) {
             const sid = String(agent.session.id ?? '')
             if (sid && !savedBaseModels[sid]) {
               const cur = currentAgentModelSafe(agent)
-              if (cur && !routesEqual(cur, parsed.planner)) {
+              if (cur && !routesEqual(cur, resolvedPlanner)) {
                 savedBaseModels[sid] = cur
                 persistDefaults()
               }
             }
-            selectAgentModelSafe(agent, parsed.planner)
+            selectAgentModelSafe(agent, resolvedPlanner)
           }
           return {
             kind: 'success',
-            text: `已设置当前会话规划模型：${formatRoute(parsed.planner)}${parsed.saveDefault ? (saved ? '（同时已保存为新会话默认）' : '（保存默认失败，仅本次会话生效）') : ''}。`,
+            text: `已设置当前会话规划模型：${formatRoute(resolvedPlanner)}${parsed.saveDefault ? (saved ? '（同时已保存为新会话默认）' : '（保存默认失败，仅本次会话生效）') : ''}。`,
           }
         }
         if (parsed.action === 'worker') {
-          const check = await validateRoute(parsed.worker)
+          const check = await validateRoute(parsed.worker, signal)
           if (!check.ok) return { kind: 'error', text: check.message }
-          const saved = parsed.saveDefault ? setSavedDefaultWorker(parsed.worker) : false
+          const resolvedWorker = check.route ?? parsed.worker
+          const saved = parsed.saveDefault ? setSavedDefaultWorker(resolvedWorker) : false
           return {
             kind: 'success',
-            text: `已设置当前会话工作模型：${formatRoute(parsed.worker)}${parsed.saveDefault ? (saved ? '（同时已保存为新会话默认）' : '（保存默认失败，仅本次会话生效）') : ''}。`,
+            text: `已设置当前会话工作模型：${formatRoute(resolvedWorker)}${parsed.saveDefault ? (saved ? '（同时已保存为新会话默认）' : '（保存默认失败，仅本次会话生效）') : ''}。`,
           }
         }
         if (parsed.action === 'on') {
           if (parsed.worker) {
-            const check = await validateRoute(parsed.worker)
+            const check = await validateRoute(parsed.worker, signal)
             if (!check.ok) return { kind: 'error', text: check.message }
-            if (parsed.saveDefault) setSavedDefaultWorker(parsed.worker)
+            if (parsed.saveDefault) setSavedDefaultWorker(check.route ?? parsed.worker)
           }
           const st = getSessionState(agent.session)
           const planner = effectivePlannerOf(st)
@@ -791,8 +930,11 @@ export async function apply(ctx, rawConfig) {
       output: {
         schema: DISPATCH_OUTPUT_SCHEMA,
         render: (_args, value) => {
+          const workerLine = value.fallbackUsed && value.requestedWorker
+            ? `Worker: ${value.worker} (fallback from ${value.requestedWorker}${value.fallbackReason ? `: ${value.fallbackReason}` : ''}; session: ${value.childId})`
+            : `Worker: ${value.worker} (session: ${value.childId})`
           const lines = [
-            `Worker: ${value.worker} (session: ${value.childId})`,
+            workerLine,
             `Stop reason: ${value.stopReason}`,
           ]
           if (value.diagnostic) lines.push(`Diagnostic: ${value.diagnostic}`)
@@ -809,8 +951,8 @@ export async function apply(ctx, rawConfig) {
         if (!st.enabled) {
           throw new Error('双模型编排当前未开启，无法调用 dispatch_worker。')
         }
-        const worker = effectiveWorkerOf(st)
-        if (!worker) {
+        const requestedWorker = normalizeRouteEffort(effectiveWorkerOf(st))
+        if (!requestedWorker) {
           throw new Error('尚未选择工作模型。请用户在输入框右侧「工作」选择框中指定工作模型，或执行 /dual worker <provider/model>。')
         }
 
@@ -828,38 +970,80 @@ export async function apply(ctx, rawConfig) {
 
         const brief = buildWorkerBrief(args)
         const label = nonEmptyString(args.title) ?? clip(String(args.task ?? ''), 60)
-        const agentOptions = {
-          provider: worker.provider,
-          model: worker.model,
-          ...(worker.reasoningEffort ? { reasoningEffort: worker.reasoningEffort } : {}),
+
+        async function runAttempt(route) {
+          const agentOptions = {
+            provider: route.provider,
+            model: route.model,
+            ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+          }
+          let activation
+          try {
+            activation = await ctx.subagents.startActivation({
+              provider: 'spawn',
+              label,
+              prompt: [{ type: 'text', text: brief }],
+              parent: agent,
+              signal: exec.signal,
+              delivery: 'caller',
+              agentOptions,
+            })
+          } catch (error) {
+            throw explainDelegationRefusal(error)
+          }
+          void Promise.resolve(activation.result).catch(() => {})
+          const timeoutMs = config.workerTimeoutSec * 1000
+          const timeout = createTimeoutRace(timeoutMs, () => {
+            void Promise.resolve(activation.dispose?.()).catch(() => {})
+          })
+          let result
+          try {
+            result = await Promise.race([activation.result, timeout.promise])
+          } finally {
+            timeout.clear()
+          }
+          return { activation, result }
         }
 
-        const activation = await ctx.subagents.startActivation({
-          provider: 'spawn',
-          label,
-          prompt: [{ type: 'text', text: brief }],
-          parent: agent,
-          signal: exec.signal,
-          delivery: 'caller',
-          agentOptions,
-        })
-
-        const timeoutMs = config.workerTimeoutSec * 1000
-        const timeout = createTimeoutRace(timeoutMs, () => {
-          void Promise.resolve(activation.dispose?.()).catch(() => {})
-        })
-        let result
+        let activeWorker = requestedWorker
+        let fallbackUsed = false
+        let fallbackReason = ''
+        let attempt
         try {
-          result = await Promise.race([activation.result, timeout.promise])
-        } finally {
-          timeout.clear()
+          attempt = await runAttempt(activeWorker)
+        } catch (error) {
+          const failureCode = extractFailureCode(error)
+          const fb = selectFallbackRoute(activeWorker, config.fallback, failureCode, fallbackUsed)
+          if (!fb.retry || exec.signal?.aborted) throw error
+          fallbackUsed = true
+          fallbackReason = failureCode
+          activeWorker = fb.selection
+          logWarn(`worker ${formatRoute(requestedWorker)} failed (${failureCode}); retrying once with fallback ${formatRoute(activeWorker)}`)
+          attempt = await runAttempt(activeWorker)
         }
 
+        // Also support one-shot fallback when the host returns a settled failure result
+        const initialStopReason = typeof attempt.result?.stopReason === 'string' ? attempt.result.stopReason : 'unknown'
+        if (initialStopReason !== 'completed' && !fallbackUsed && !exec.signal?.aborted) {
+          const failureCode = extractFailureCode(attempt.result)
+          const fb = selectFallbackRoute(activeWorker, config.fallback, failureCode, fallbackUsed)
+          if (fb.retry) {
+            fallbackUsed = true
+            fallbackReason = failureCode
+            activeWorker = fb.selection
+            logWarn(`worker ${formatRoute(requestedWorker)} ended with ${initialStopReason} (${failureCode}); retrying once with fallback ${formatRoute(activeWorker)}`)
+            attempt = await runAttempt(activeWorker)
+          }
+        }
+
+        const result = attempt.result
         const output = contentBlocksText(result?.output)
         const stopReason = typeof result?.stopReason === 'string' ? result.stopReason : 'unknown'
+        const reportedRoute = effectiveRoute(activeWorker, fallbackUsed)
         const payload = {
-          childId: String(activation.childId ?? ''),
-          worker: formatRoute(worker),
+          childId: String(attempt.activation.childId ?? ''),
+          worker: formatRoute(reportedRoute),
+          ...(fallbackUsed ? { requestedWorker: formatRoute(requestedWorker), fallbackUsed: true, fallbackReason } : {}),
           stopReason,
           output,
           ...(result?.diagnostic ? { diagnostic: String(result.diagnostic) } : {}),
@@ -918,9 +1102,9 @@ export async function apply(ctx, rawConfig) {
             } else {
               const pRoute = parseRouteSpec(body.planner)
               if (!pRoute) return Response.json({ ok: false, error: { code: 'invalid-route', message: 'Invalid planner model route' } }, { status: 400 })
-              const check = await validateRoute(pRoute)
+              const check = await validateRoute(pRoute, request.signal)
               if (!check.ok) return Response.json({ ok: false, error: { code: 'unknown-model', message: check.message } }, { status: 400 })
-              setSavedDefaultPlanner(pRoute)
+              setSavedDefaultPlanner(check.route ?? pRoute)
             }
           }
           if (Object.prototype.hasOwnProperty.call(body, 'worker')) {
@@ -929,9 +1113,9 @@ export async function apply(ctx, rawConfig) {
             } else {
               const route = parseRouteSpec(body.worker)
               if (!route) return Response.json({ ok: false, error: { code: 'invalid-route', message: 'Invalid worker model route' } }, { status: 400 })
-              const check = await validateRoute(route)
+              const check = await validateRoute(route, request.signal)
               if (!check.ok) return Response.json({ ok: false, error: { code: 'unknown-model', message: check.message } }, { status: 400 })
-              setSavedDefaultWorker(route)
+              setSavedDefaultWorker(check.route ?? route)
             }
           }
           return Response.json({
@@ -1016,10 +1200,13 @@ export async function apply(ctx, rawConfig) {
 export const __test = Object.freeze({
   DEFAULT_CONFIG,
   DEFAULT_DENIED_PLANNER_TOOLS,
+  FALLBACK_FAILURE_CODES,
   PROJECTION_KEY,
   COMMAND_NAME,
   TOOL_NAME,
   routesEqual,
+  extractFailureCode,
+  describeRouteFailure,
   dualModelStateSchema,
   dualModelViewSchema,
 })

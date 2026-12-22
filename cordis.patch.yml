@@ -5,6 +5,10 @@
         worker:
           provider: deepseek-official
           model: deepseek-flash
+        # Optional one-shot fallback route (never inherits primary reasoningEffort)
+        # fallback:
+        #   provider: openai
+        #   model: gpt-5.5
         plannerReadOnly: true
         plannerAllowedTools: []
         workerTimeoutSec: 900

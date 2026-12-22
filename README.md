@@ -36,7 +36,7 @@ dsh plugin --profile web add https://github.com/Makesus/dsh-dual-model-orchestra
 # dsh plugin --profile web add github:Makesus/dsh-dual-model-orchestrator
 
 # Alternative: release tarball (no Git required)
-# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v1.2.0/local-dual-model-orchestrator-1.2.0.tgz
+# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v1.3.0/local-dual-model-orchestrator-1.3.0.tgz
 ```
 
 **After installing or upgrading, restart the Harness process for that profile and refresh your browser.**

@@ -47,6 +47,10 @@ Configure under `dual-model-orchestrator` in your profile's `cordis.patch.yml`:
         worker:
           provider: deepseek-official
           model: deepseek-flash
+        # Optional one-shot fallback route (never inherits primary reasoningEffort)
+        # fallback:
+        #   provider: openai
+        #   model: gpt-5.5
         plannerReadOnly: true
         plannerAllowedTools: []
         workerTimeoutSec: 900
@@ -58,6 +62,7 @@ Configure under `dual-model-orchestrator` in your profile's `cordis.patch.yml`:
 | --- | --- | --- |
 | `planner` | `null` | Route string (`provider/model[@effort]`) or `{ provider, model, reasoningEffort? }` |
 | `worker` | `null` | Same format; `cordis.patch.yml` ships with `deepseek-official/deepseek-flash` |
+| `fallback` | `null` | Optional one-shot fallback route (`provider/model`) for recoverable provider failures (`QUOTA`, `RATE_LIMIT`, `AUTH`, `MISSING_CREDENTIAL`, `NO_ADAPTER`, `ACCOUNT_QUOTA`, `ACCOUNT_TOKEN_INVALID`, `ACCOUNT_SIGN_IN_REQUIRED`). Primary `reasoningEffort` is intentionally stripped when falling back. |
 | `plannerReadOnly` | `true` | Blocks the default denied tool list on root sessions when dual-model mode is enabled |
 | `plannerAllowedTools` | `[]` | Tool names removed from the default denied set (e.g., `["pwsh"]`) |
 | `workerTimeoutSec` | `900` | Clamped to `[10, 7200]` |
