@@ -43,6 +43,9 @@ window.__ModuleLoader__.load({
       'retry': 'Retry',
       'effort.heading': 'Reasoning effort',
       'effort.default': 'Default',
+      'effort.defaultNamed': 'Default ({name})',
+      'current.label': 'Current',
+      'current.unset': 'Not selected',
       'default.checkbox': 'Set as default for new sessions',
       'state.saving': 'Applying…',
       'state.failed': 'Failed: {message}',
@@ -54,7 +57,7 @@ window.__ModuleLoader__.load({
       'toggle.title.off': '开启双模型编排（规划 + 工作）',
       'planner.prefix': '规划',
       'planner.unset': '未选择',
-      'planner.title': '规划模型（当前会话，只读）',
+      'planner.title': '规划模型（当前会话）',
       'worker.prefix': '工作',
       'worker.unset': '未选择',
       'worker.title': '工作模型（独立子代理执行）',
@@ -65,6 +68,9 @@ window.__ModuleLoader__.load({
       'retry': '重试',
       'effort.heading': '推理强度',
       'effort.default': '默认',
+      'effort.defaultNamed': '默认（{name}）',
+      'current.label': '当前',
+      'current.unset': '未选择',
       'default.checkbox': '设为新会话默认',
       'state.saving': '正在应用…',
       'state.failed': '操作失败：{message}',
@@ -106,6 +112,14 @@ window.__ModuleLoader__.load({
       '@keyframes dsh-dm-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}',
       '.dsh-dm-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 4px}',
       '.dsh-dm-title{font-size:12px;font-weight:500;color:var(--dsw-alias-label-tertiary)}',
+      '.dsh-dm-current{display:flex;align-items:center;gap:6px;min-width:0;padding:0 8px 6px;font-size:12px;line-height:18px}',
+      '.dsh-dm-current-label{flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}',
+      '.dsh-dm-current-value{display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-dm-current-model{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dsh-dm-current-sep{flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}',
+      '.dsh-dm-current-effort{flex:0 1 auto;min-width:0;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+      'padding:0 6px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-interactive-bg-hover);',
+      'color:var(--dsw-alias-label-primary);font-size:11px;line-height:18px;font-weight:500}',
       '.dsh-dm-search-wrap{padding:2px 4px 4px;border-bottom:1px solid var(--dsw-alias-border-l1)}',
       '.dsh-dm-search{box-sizing:border-box;width:100%;height:30px;padding:0 8px;border:0;outline:none;',
       'border-radius:var(--dsw-radius-md);background:transparent;',
@@ -126,6 +140,11 @@ window.__ModuleLoader__.load({
       '.dsh-dm-item-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.dsh-dm-check-mark{color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary));font-size:13px;flex:0 0 auto}',
       '.dsh-dm-badge{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:0 0 auto}',
+      '.dsh-dm-badge-pill{max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 5px;',
+      'border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-interactive-bg-hover);line-height:16px}',
+      '.dsh-dm-row-status{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;min-width:0}',
+      '.dsh-dm-effort-caption{padding:0 8px 4px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary);',
+      'display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}',
       '.dsh-dm-empty{padding:24px 12px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:12px;display:flex;flex-direction:column;align-items:center;gap:8px}',
       '.dsh-dm-retry{padding:3px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);',
       'background:transparent;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:12px;cursor:pointer}',
@@ -160,6 +179,52 @@ window.__ModuleLoader__.load({
         if (model && model.name) label = model.name;
       }
       return route.reasoningEffort ? label + ' · ' + route.reasoningEffort : label;
+    }
+
+    function resolveCurrentDisplay(catalogValue, route, t) {
+      if (!route) return null;
+      const rawProvider = route.provider === undefined || route.provider === null ? '' : String(route.provider);
+      const rawModel = route.model === undefined || route.model === null ? '' : String(route.model);
+      let providerLabel = rawProvider;
+      let modelLabel = rawModel;
+      let modelObj = null;
+      if (catalogValue && Array.isArray(catalogValue.groups)) {
+        const group = catalogValue.groups.find((g) => g && g.id === route.provider);
+        if (group) {
+          providerLabel = group.name || group.id || rawProvider;
+          const models = Array.isArray(group.models) ? group.models : [];
+          const found = models.find((m) => m && m.id === route.model);
+          if (found) {
+            modelObj = found;
+            modelLabel = found.name || found.id || rawModel;
+          }
+        }
+      }
+      const reasoning = modelObj && modelObj.reasoning && typeof modelObj.reasoning === 'object'
+        ? modelObj.reasoning
+        : null;
+      const efforts = reasoning && Array.isArray(reasoning.efforts)
+        ? reasoning.efforts.filter((eff) => eff && eff.id !== undefined && eff.id !== null)
+        : [];
+      let effortLabel = '';
+      if (route.reasoningEffort) {
+        const match = efforts.find((eff) => eff.id === route.reasoningEffort);
+        effortLabel = match ? (match.name || match.id) : String(route.reasoningEffort);
+      } else if (!modelObj || efforts.length > 0) {
+        const defaultMatch = reasoning && reasoning.defaultEffort
+          ? efforts.find((eff) => eff.id === reasoning.defaultEffort)
+          : null;
+        effortLabel = defaultMatch
+          ? t('effort.defaultNamed', { name: defaultMatch.name || defaultMatch.id })
+          : t('effort.default');
+      }
+      const baseLabel = providerLabel + ' · ' + modelLabel;
+      return {
+        baseLabel,
+        effortLabel,
+        hasEffort: effortLabel !== '',
+        fullLabel: effortLabel !== '' ? baseLabel + ' · ' + effortLabel : baseLabel,
+      };
     }
 
     function formatRouteArg(route) {
@@ -460,6 +525,27 @@ window.__ModuleLoader__.load({
         ? activeModelObj.model.reasoning.efforts
         : [];
       const hasEfforts = efforts.length >= 2;
+      const currentDisplay = React.useMemo(
+        () => resolveCurrentDisplay(catalogValue, currentRoute, t),
+        [catalogValue, currentRoute, t],
+      );
+      const currentText = currentDisplay
+        ? t('current.label') + ' ' + currentDisplay.fullLabel
+        : t('current.label') + ' ' + t('current.unset');
+      const activeCaption = React.useMemo(() => {
+        if (!activeModelObj) return '';
+        const activeGroup = groups.find((g) => g.id === activeModelObj.provider);
+        const providerLabel = (activeGroup && activeGroup.name) || activeModelObj.provider;
+        const modelLabel = activeModelObj.model.name || activeModelObj.model.id;
+        return providerLabel + ' · ' + modelLabel;
+      }, [activeModelObj, groups]);
+      const isActiveSelected = Boolean(
+        currentRoute
+        && activeModelObj
+        && currentRoute.provider === activeModelObj.provider
+        && currentRoute.model === activeModelObj.model.id
+      );
+      const isDefaultSelected = isActiveSelected && !currentRoute.reasoningEffort;
 
       React.useEffect(() => {
         if (searchRef.current) searchRef.current.focus();
@@ -523,6 +609,22 @@ window.__ModuleLoader__.load({
           React.createElement('span', { className: 'dsh-dm-title' }, title),
           saving ? React.createElement('span', { className: 'dsh-dm-badge' }, t('state.saving')) : null,
         ),
+        React.createElement('div', { className: 'dsh-dm-current', title: currentText },
+          React.createElement('span', { className: 'dsh-dm-current-label' }, t('current.label')),
+          React.createElement('span', { className: 'dsh-dm-current-value' },
+            currentDisplay
+              ? React.createElement(React.Fragment, null,
+                React.createElement('span', { className: 'dsh-dm-current-model' }, currentDisplay.baseLabel),
+                currentDisplay.hasEffort
+                  ? React.createElement(React.Fragment, null,
+                    React.createElement('span', { className: 'dsh-dm-current-sep', 'aria-hidden': 'true' }, '·'),
+                    React.createElement('span', { className: 'dsh-dm-current-effort' }, currentDisplay.effortLabel),
+                  )
+                  : null,
+              )
+              : React.createElement('span', { className: 'dsh-dm-current-model' }, t('current.unset')),
+          ),
+        ),
         React.createElement('div', { className: 'dsh-dm-search-wrap' },
           React.createElement('input', {
             ref: searchRef,
@@ -582,7 +684,12 @@ window.__ModuleLoader__.load({
                   },
                     React.createElement('span', { className: 'dsh-dm-item-label' }, model.name || model.id),
                     isSelected
-                      ? React.createElement('span', { className: 'dsh-dm-check-mark' }, '✓')
+                      ? React.createElement('span', { className: 'dsh-dm-row-status' },
+                        currentDisplay && currentDisplay.hasEffort
+                          ? React.createElement('span', { className: 'dsh-dm-badge dsh-dm-badge-pill' }, currentDisplay.effortLabel)
+                          : null,
+                        React.createElement('span', { className: 'dsh-dm-check-mark' }, '✓'),
+                      )
                       : modelEfforts.length >= 2
                         ? React.createElement('span', { className: 'dsh-dm-badge' }, '›')
                         : null,
@@ -592,23 +699,21 @@ window.__ModuleLoader__.load({
           ),
           hasEfforts ? React.createElement('div', { className: 'dsh-dm-efforts' },
             React.createElement('div', { className: 'dsh-dm-group-label' }, t('effort.heading')),
+            React.createElement('div', { className: 'dsh-dm-effort-caption', title: activeCaption }, activeCaption),
             React.createElement('button', {
               type: 'button',
               className: 'dsh-dm-item' + (
-                currentRoute
-                && currentRoute.provider === activeModelObj.provider
-                && currentRoute.model === activeModelObj.model.id
-                && !currentRoute.reasoningEffort
+                isDefaultSelected
                   ? ' dsh-dm-item-selected'
                   : ''
               ),
               onClick: () => onSelect({ provider: activeModelObj.provider, model: activeModelObj.model.id }),
-            }, React.createElement('span', { className: 'dsh-dm-item-label' }, t('effort.default'))),
+            },
+              React.createElement('span', { className: 'dsh-dm-item-label' }, t('effort.default')),
+              isDefaultSelected ? React.createElement('span', { className: 'dsh-dm-check-mark' }, '✓') : null,
+            ),
             efforts.map((eff) => {
-              const isSelected = currentRoute
-                && currentRoute.provider === activeModelObj.provider
-                && currentRoute.model === activeModelObj.model.id
-                && currentRoute.reasoningEffort === eff.id;
+              const isSelected = isActiveSelected && currentRoute.reasoningEffort === eff.id;
               return React.createElement('button', {
                 key: eff.id,
                 type: 'button',

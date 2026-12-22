@@ -5,6 +5,7 @@ DeepSeek Harness 的双模型编排插件（规划模型 + 工作模型派工模
 ## 特性
 
 - **输入框直选**：在消息输入框右侧工具栏提供 `双模型` 开关、`规划 ▾` 选择框与 `工作 ▾` 选择框（支持按服务商搜索模型与级联选择推理强度）。
+- **当前选择一目了然**：`规划 ▾` / `工作 ▾` 弹层顶部显示「当前 服务商 · 模型 · 强度」，右侧强度栏标注所属模型，已选模型行同时显示 `✓` 与当前强度徽标，避免在浏览其他模型时看错当前选择。
 - **只读规划 + 独立子代理执行**：开启双模型后，规划模型禁止直接调用写入/命令/子代理类工具，改为通过 `dispatch_worker` 将自包含任务简报派给工作模型子会话执行；两个模型的 KV 缓存互不干扰。
 - **设为新会话默认**：在「工作 ▾」弹层内勾选「设为新会话默认」，即可将工作模型持久化到 `$DSH_HOME/dual-model-orchestrator/defaults.json`。
 - **会话日志为唯一真相**：开关与会话级工作模型状态由 `ctx.sessionProjections` 从标准 `command/run` + `command/done` 事件纯函数折叠，重开、分叉、多端完全一致。
@@ -46,8 +47,8 @@ pnpm 对 `github:` 简写默认使用 SSH，需要该设备已配置 GitHub SSH 
 
 ### 方式三：Release `.tgz`（备选，不需要 Git）
 
-从 [v1.0.0 Release](https://github.com/Makesus/dsh-dual-model-orchestrator/releases/tag/v1.0.0) 下载 `local-dual-model-orchestrator-1.0.0.tgz`，或在「添加插件」中粘贴该资产的直链：
+从 [v1.1.0 Release](https://github.com/Makesus/dsh-dual-model-orchestrator/releases/tag/v1.1.0) 下载 `local-dual-model-orchestrator-1.1.0.tgz`，或在「添加插件」中粘贴该资产的直链：
 
 ```text
-https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v1.0.0/local-dual-model-orchestrator-1.0.0.tgz
+https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v1.1.0/local-dual-model-orchestrator-1.1.0.tgz
 ```
