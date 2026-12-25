@@ -4,7 +4,8 @@
 
 - **规划模型**：即当前会话的模型选择器，开启双模型后默认只读（禁止直接写入文件或执行命令），负责调研并制定包含 `mode`、`replanIf` 与可选 `checkpoint` 的自包含执行计划，通过 `dispatch_worker` 下发，并在每次回交时进行 `[plan review]` 审阅。
 - **工作模型**：在输入框右侧「工作 ▾」选择框中指定，执行时启动独立 `spawn` 子代理，拥有完整工具集并按 `[HAND_BACK: completed|replan_needed|needs_decision|checkpoint]` 回交。
-- **阶段指示与持久化默认**：开关圆点颜色实时反映规划/执行/审阅阶段（日志折叠 `stateVersion: 3`），勾选「设为新会话默认」可保存到 `$DSH_HOME/dual-model-orchestrator/defaults.json`。
+- **Claude 风格图形化设置页**：左侧栏「双模型编排」独立页面，包含 **模型 / 组合**（多套 Planner/Worker 命名组合、Provider → 模型 → 推理强度级联、Fallback 回退）、**循环与预算**（`workerTimeoutSec`、`maxWorkersPerTurn`）、**护栏与工具**（`plannerReadOnly` 开关、`plannerAllowedTools` 交互标签与高风险提醒），通过 `/api/dual-orchestrator/settings` 自动保存并实时生效。
+- **阶段指示与持久化默认**：开关圆点颜色实时反映规划/执行/审阅阶段（日志折叠 `stateVersion: 3`），配置与组合持久化到 `$DSH_HOME/dual-model-orchestrator/defaults.json`。
 
 ## 输入框控件
 

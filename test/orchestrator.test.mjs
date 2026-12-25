@@ -671,3 +671,94 @@ test('validateRoute runs resolveCallConfig, normalizes default effort sentinel, 
 
   h.dispose()
 })
+
+test('settings HTTP route supports live guard updates, clamping, presets, and persistence', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dual-settings-'))
+  const defaultsFile = join(dir, 'defaults.json')
+  try {
+    const h = createFakeHarness({
+      llmModels: {
+        'deepseek-official': ['deepseek-flash'],
+        'minimax-cn': ['MiniMax-M3'],
+      },
+    })
+    await apply(h.ctx, {
+      worker: 'deepseek-official/deepseek-flash',
+      plannerReadOnly: true,
+      defaultsFile,
+    })
+
+    const settingsRoute = h.fetchRoutes.get(__test.SETTINGS_ROUTE)
+    assert.ok(settingsRoute)
+
+    const root = { session: h.makeSession({ id: 'root-settings' }) }
+    await h.runCommand(root, 'on')
+    assert.match(String(h.getGuard()({ agent: root, name: 'pwsh' })), /只读护栏/)
+
+    // GET initial snapshot
+    const get1 = await (await settingsRoute.fetch(new Request('http://local/api/dual-orchestrator/settings', { method: 'GET' }))).json()
+    assert.equal(get1.ok, true)
+    assert.equal(get1.value.writable, true)
+    assert.equal(get1.value.activePreset, 'default')
+    assert.equal(get1.value.plannerReadOnly, true)
+
+    // POST live updates: exempt pwsh, clamp timeout/budget, set planner/worker/fallback, save preset
+    const post1 = await (await settingsRoute.fetch(new Request('http://local/api/dual-orchestrator/settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        planner: 'deepseek-official/deepseek-flash',
+        worker: 'minimax-cn/MiniMax-M3',
+        fallback: 'deepseek-official/deepseek-flash@high',
+        plannerAllowedTools: ['pwsh'],
+        workerTimeoutSec: 99999,
+        maxWorkersPerTurn: 0,
+        savePreset: {
+          name: 'glm-fast',
+          planner: 'deepseek-official/deepseek-flash',
+          worker: 'minimax-cn/MiniMax-M3',
+          fallback: 'deepseek-official/deepseek-flash',
+        },
+      }),
+    }))).json()
+    assert.equal(post1.ok, true)
+    assert.equal(post1.value.workerTimeoutSec, 7200)
+    assert.equal(post1.value.maxWorkersPerTurn, 1)
+    assert.deepEqual(post1.value.fallback, { provider: 'deepseek-official', model: 'deepseek-flash' })
+    assert.equal(post1.value.activePreset, 'glm-fast')
+    assert.ok(post1.value.presets['glm-fast'])
+
+    // Live guard update takes effect immediately without restart
+    assert.equal(h.getGuard()({ agent: root, name: 'pwsh' }), undefined)
+
+    // Turn off plannerReadOnly live
+    const post2 = await (await settingsRoute.fetch(new Request('http://local/api/dual-orchestrator/settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ plannerReadOnly: false }),
+    }))).json()
+    assert.equal(post2.ok, true)
+    assert.equal(h.getGuard()({ agent: root, name: 'write' }), undefined)
+
+    // Delete preset resets activePreset back to default
+    const post3 = await (await settingsRoute.fetch(new Request('http://local/api/dual-orchestrator/settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deletePreset: 'glm-fast' }),
+    }))).json()
+    assert.equal(post3.ok, true)
+    assert.equal(post3.value.activePreset, 'default')
+    assert.equal(post3.value.presets['glm-fast'], undefined)
+
+    // Persisted file matches live state
+    const persisted = JSON.parse(readFileSync(defaultsFile, 'utf8'))
+    assert.equal(persisted.plannerReadOnly, false)
+    assert.deepEqual(persisted.plannerAllowedTools, ['pwsh'])
+    assert.equal(persisted.workerTimeoutSec, 7200)
+    assert.equal(persisted.maxWorkersPerTurn, 1)
+
+    h.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

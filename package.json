@@ -1,6 +1,6 @@
 {
   "name": "@local/dual-model-orchestrator",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Two-phase Plan/Execute dual-model orchestration for DeepSeek Harness with structured hand-back, composer model selectors, and persistent default worker selection.",

@@ -17,8 +17,16 @@ window.__ModuleLoader__.load({
     const { createPortal } = require('react-dom');
 
     const NS = 'dualOrchestrator';
+    const PANEL_ID = 'dual-model-orchestrator';
     const DEFAULTS_ROUTE = '/api/dual-orchestrator/defaults';
     const MODELS_ROUTE = '/api/dual-orchestrator/models';
+    const SETTINGS_ROUTE = '/api/dual-orchestrator/settings';
+    const PRESET_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+    const HIGH_RISK_TOOLS = new Set([
+      'apply_patch', 'bash', 'cua_run_code', 'edit', 'edit_file',
+      'plugin_manager', 'pwsh', 'run_code', 'run_command', 'str_replace_editor',
+      'subagent', 'subagent_fork', 'workflow', 'write', 'write_file',
+    ]);
     const CATALOG_TTL_MS = 60000;
     const CATALOG_RETRY_MS = 4000;
     const CATALOG_MAX_RETRIES = 4;
@@ -52,6 +60,52 @@ window.__ModuleLoader__.load({
       'phase.planning': 'Plan',
       'phase.executing': 'Exec',
       'phase.reviewing': 'Review',
+      'panel.label': 'Dual Orchestrator',
+      'panel.title': 'Dual Orchestrator',
+      'panel.subtitle': 'Changes auto-save and take effect immediately without restart.',
+      'panel.tab.models': 'Models',
+      'panel.tab.loop': 'Loop & Budget',
+      'panel.tab.guard': 'Guard & Tools',
+      'panel.models.intro': 'Plan with a strong model and execute with a fast worker model; hand-backs automatically return for [plan review].',
+      'panel.presets.title': 'Presets (Planner / Worker combos)',
+      'panel.presets.default': 'default',
+      'panel.presets.placeholder': 'Preset name (e.g. glm)',
+      'panel.presets.create': 'Save as preset',
+      'panel.presets.delete': 'Delete',
+      'panel.presets.invalid': 'Use 1–32 lowercase letters, digits, or hyphens (not "default").',
+      'panel.role.planner': 'Planner (Plan + Review)',
+      'panel.role.plannerDesc': 'Read-only on root sessions. Investigates, plans, dispatches via dispatch_worker, and reviews every [HAND_BACK].',
+      'panel.role.worker': 'Worker (Execute Plan)',
+      'panel.role.workerDesc': 'Runs as an isolated spawn subagent with full tool access and hands back with [HAND_BACK: ...].',
+      'panel.role.fallback': 'Fallback (One-shot Recovery)',
+      'panel.role.fallbackDesc': 'Optional backup worker route for recoverable provider failures (never inherits primary reasoning effort).',
+      'panel.field.provider': 'Provider',
+      'panel.field.model': 'Model',
+      'panel.field.effort': 'Reasoning effort',
+      'panel.field.selectProvider': 'Select provider…',
+      'panel.field.selectModel': 'Select model…',
+      'panel.field.effortDefault': 'Model default',
+      'panel.field.clear': 'Clear',
+      'panel.loop.timeoutTitle': 'Worker timeout (seconds)',
+      'panel.loop.timeoutDesc': 'Hard timeout per dispatch_worker execution (10–7200s).',
+      'panel.loop.budgetTitle': 'Max workers per user turn',
+      'panel.loop.budgetDesc': 'Maximum dispatch_worker calls allowed per user message (1–32).',
+      'panel.loop.protocolTitle': 'Two-phase Plan/Execute protocol',
+      'panel.loop.protocolDesc': 'Every user turn starts in Plan mode. Pure questions answer directly; small edits use mode: "quick"; complex tasks send mode: "plan_handoff" with replanIf triggers. Returns trigger [plan review].',
+      'panel.guard.toggleTitle': 'Read-only planner guard',
+      'panel.guard.toggleDesc': 'Block mutating, shell, and generic subagent tools on root sessions while dual-model mode is enabled.',
+      'panel.guard.allowedTitle': 'Exempted tools (plannerAllowedTools)',
+      'panel.guard.allowedDesc': 'Click a tool chip to allow the planner to call it directly. High-risk write/shell tools are flagged in amber.',
+      'panel.guard.addPlaceholder': 'Add custom tool name…',
+      'panel.guard.addBtn': 'Add',
+      'panel.guard.riskWarn': 'Warning: {tools} can modify files, run commands, or dispatch subagents directly.',
+      'panel.status.saving': 'Saving…',
+      'panel.status.saved': 'Saved',
+      'panel.status.loading': 'Loading configuration…',
+      'panel.status.readonly': 'Read-only (no defaultsFile configured)',
+      'panel.footer.effective': 'Effective',
+      'panel.footer.preset': 'Preset',
+      'panel.footer.unset': '(unset)',
     };
 
     const zh = {
@@ -80,6 +134,52 @@ window.__ModuleLoader__.load({
       'phase.planning': '规划',
       'phase.executing': '执行',
       'phase.reviewing': '审阅',
+      'panel.label': '双模型编排',
+      'panel.title': 'Dual Orchestrator',
+      'panel.subtitle': '改动自动保存，立即生效，无需重启。',
+      'panel.tab.models': '模型',
+      'panel.tab.loop': '循环与预算',
+      'panel.tab.guard': '护栏与工具',
+      'panel.models.intro': '规划用强模型、执行用快模型；每次 [HAND_BACK] 自动交回规划模型进行 [plan review] 复核。',
+      'panel.presets.title': '组合（多套 Planner / Worker）',
+      'panel.presets.default': '默认（default）',
+      'panel.presets.placeholder': '组合名（如 glm）',
+      'panel.presets.create': '保存为组合',
+      'panel.presets.delete': '删除',
+      'panel.presets.invalid': '组合名需为 1–32 位小写字母、数字或连字符（不能为 default）。',
+      'panel.role.planner': 'Planner（规划 + 复核）',
+      'panel.role.plannerDesc': '根会话只读调研、写计划，通过 dispatch_worker 交接并复核每次回交。',
+      'panel.role.worker': 'Worker（执行计划）',
+      'panel.role.workerDesc': '独立 spawn 子代理，拥有完整工具集，按计划执行并以 [HAND_BACK: ...] 回交。',
+      'panel.role.fallback': 'Fallback（故障回退）',
+      'panel.role.fallbackDesc': '可选：遭遇配额/限流/鉴权等可恢复错误时单次切换（不继承主模型推理强度）。',
+      'panel.field.provider': 'Provider',
+      'panel.field.model': '模型',
+      'panel.field.effort': 'Reasoning effort',
+      'panel.field.selectProvider': '选择 provider…',
+      'panel.field.selectModel': '选择模型…',
+      'panel.field.effortDefault': '模型默认',
+      'panel.field.clear': '清除',
+      'panel.loop.timeoutTitle': '单次派工超时（秒）',
+      'panel.loop.timeoutDesc': '单次 dispatch_worker 执行的超时上限（10–7200 秒）。',
+      'panel.loop.budgetTitle': '单轮最大派工次数',
+      'panel.loop.budgetDesc': '每条用户消息允许调用 dispatch_worker 的最大次数（1–32）。',
+      'panel.loop.protocolTitle': '双阶段 Plan/Execute 协议',
+      'panel.loop.protocolDesc': '每条用户消息从规划模式开始：纯问答直接回复；小改动使用 mode: "quick"；复杂任务下发 mode: "plan_handoff" 与 replanIf 回交条件。所有返回均进入 [plan review]。',
+      'panel.guard.toggleTitle': '规划模型只读护栏',
+      'panel.guard.toggleDesc': '开启双模型后，拦截根会话上的写入、编辑、命令与通用子代理工具。',
+      'panel.guard.allowedTitle': '豁免工具（plannerAllowedTools）',
+      'panel.guard.allowedDesc': '点击工具标签允许规划模型直接调用。高风险写入/命令工具会标橙提示。',
+      'panel.guard.addPlaceholder': '输入自定义工具名…',
+      'panel.guard.addBtn': '添加',
+      'panel.guard.riskWarn': '注意：{tools} 属于高风险写入、命令或委派工具，豁免后规划模型可绕过分工边界。',
+      'panel.status.saving': '保存中…',
+      'panel.status.saved': '已保存',
+      'panel.status.loading': '正在读取配置…',
+      'panel.status.readonly': '只读（未配置 defaultsFile）',
+      'panel.footer.effective': '当前生效',
+      'panel.footer.preset': '当前组合',
+      'panel.footer.unset': '（未配置）',
     };
 
     /* Surface tokens match DSH's native MenuSurface & ModelSelect.module.css */
@@ -168,6 +268,80 @@ window.__ModuleLoader__.load({
       '.dsh-dm-check input{margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}',
       '.dsh-dm-error{color:var(--dsw-alias-state-error-primary);font-size:11px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '@media (prefers-reduced-motion:reduce){.dsh-dm-popover{animation:none}.dsh-dm-dot,.dsh-dm-caret{transition:none}}',
+      /* Claude-styled Graphical Settings Panel */
+      '.dsh-dm-panel{--dsh-dm-accent:var(--dsh-claude-accent,#d97757);--dsh-dm-accent-soft:rgba(217,119,87,0.14);--dsh-dm-accent-border:rgba(217,119,87,0.42);',
+      'box-sizing:border-box;width:100%;max-width:920px;margin:0 auto;padding:28px 32px 48px;',
+      'color:var(--dsw-alias-label-primary);font-size:13.5px;line-height:1.55}',
+      '.dsh-dm-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}',
+      '.dsh-dm-panel-title{margin:0;font-family:"Anthropic Serif Web Text","Anthropic Serif","Claude Style Noto Serif","Noto Serif SC",Georgia,serif;',
+      'font-size:28px;font-weight:500;line-height:1.2;letter-spacing:-0.015em;color:var(--dsw-alias-label-primary)}',
+      '.dsh-dm-panel-sub{margin:6px 0 0;font-size:13px;color:var(--dsw-alias-label-tertiary)}',
+      '.dsh-dm-panel-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;',
+      'border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,0.03));color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+      '.dsh-dm-panel-badge-saved{border-color:var(--dsh-dm-accent-border);color:var(--dsh-dm-accent);background:var(--dsh-dm-accent-soft)}',
+      '.dsh-dm-panel-badge-err{border-color:rgba(239,68,68,0.45);color:#ef4444;background:rgba(239,68,68,0.1)}',
+      '.dsh-dm-tabs{display:inline-flex;align-items:center;gap:4px;padding:4px;margin-bottom:18px;border-radius:11px;',
+      'background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,0.04));border:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-dm-tab{padding:6px 14px;border:none;border-radius:8px;background:transparent;cursor:pointer;',
+      'color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:13px;font-weight:500;transition:background 140ms ease,color 140ms ease}',
+      '.dsh-dm-tab:hover{color:var(--dsw-alias-label-primary)}',
+      '.dsh-dm-tab-active{background:var(--dsh-dm-accent-soft);color:var(--dsh-dm-accent);box-shadow:inset 0 0 0 1px var(--dsh-dm-accent-border)}',
+      '.dsh-dm-intro{margin:0 0 14px;font-size:13px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-dm-card{margin-bottom:14px;padding:18px 20px;border-radius:14px;',
+      'background:var(--dsw-alias-bg-layer-1,rgba(255,255,255,0.025));border:1px solid var(--dsw-alias-border-l1);transition:border-color 140ms ease}',
+      '.dsh-dm-card:hover{border-color:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1))}',
+      '.dsh-dm-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}',
+      '.dsh-dm-card-head-tight{margin-bottom:0;align-items:center}',
+      '.dsh-dm-card-title{margin:0;font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.dsh-dm-card-desc{margin:3px 0 0;font-size:12.5px;color:var(--dsw-alias-label-tertiary)}',
+      '.dsh-dm-role-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}',
+      '.dsh-dm-role-grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}',
+      '@media (max-width:720px){.dsh-dm-panel{padding:20px 16px 36px}.dsh-dm-role-grid,.dsh-dm-role-grid-2{grid-template-columns:minmax(0,1fr)}}',
+      '.dsh-dm-field{display:flex;flex-direction:column;gap:6px;min-width:0}',
+      '.dsh-dm-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-dm-select,.dsh-dm-input{box-sizing:border-box;width:100%;height:36px;padding:0 11px;border-radius:9px;',
+      'border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));',
+      'background:var(--dsw-alias-bg-base,rgba(0,0,0,0.18));color:var(--dsw-alias-label-primary);',
+      'font-family:inherit;font-size:13px;outline:none;transition:border-color 140ms ease,box-shadow 140ms ease}',
+      '.dsh-dm-select:focus,.dsh-dm-input:focus{border-color:var(--dsh-dm-accent);box-shadow:0 0 0 2px var(--dsh-dm-accent-soft)}',
+      '.dsh-dm-select:disabled,.dsh-dm-input:disabled{opacity:0.55;cursor:not-allowed}',
+      '.dsh-dm-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 13px;',
+      'border-radius:9px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));',
+      'background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,0.04));color:var(--dsw-alias-label-primary);',
+      'font-family:inherit;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background 140ms ease,border-color 140ms ease}',
+      '.dsh-dm-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsh-dm-accent-border)}',
+      '.dsh-dm-btn:disabled{opacity:0.5;cursor:not-allowed}',
+      '.dsh-dm-btn-accent{background:var(--dsh-dm-accent);border-color:var(--dsh-dm-accent);color:#fff}',
+      '.dsh-dm-btn-accent:hover:not(:disabled){opacity:0.92;background:var(--dsh-dm-accent)}',
+      '.dsh-dm-btn-ghost{height:28px;padding:0 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-dm-preset-list{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}',
+      '.dsh-dm-preset-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:999px;',
+      'border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base,rgba(0,0,0,0.14));',
+      'color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:12.5px;font-weight:500;cursor:pointer}',
+      '.dsh-dm-preset-chip-active{border-color:var(--dsh-dm-accent);background:var(--dsh-dm-accent-soft);color:var(--dsh-dm-accent)}',
+      '.dsh-dm-preset-del{border:none;background:transparent;color:inherit;opacity:0.7;cursor:pointer;padding:0 2px;font-size:14px;line-height:1}',
+      '.dsh-dm-preset-del:hover{opacity:1;color:#ef4444}',
+      '.dsh-dm-inline-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+      '.dsh-dm-inline-row .dsh-dm-input{flex:1 1 200px;max-width:260px;height:34px}',
+      '.dsh-dm-switch{position:relative;flex:0 0 auto;width:44px;height:24px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));',
+      'background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,0.08));cursor:pointer;padding:0;transition:background 160ms ease,border-color 160ms ease}',
+      '.dsh-dm-switch[data-on="1"]{background:var(--dsh-dm-accent);border-color:var(--dsh-dm-accent)}',
+      '.dsh-dm-switch-knob{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;',
+      'box-shadow:0 1px 2px rgba(0,0,0,0.3);transition:transform 160ms cubic-bezier(.22,.61,.36,1)}',
+      '.dsh-dm-switch[data-on="1"] .dsh-dm-switch-knob{transform:translateX(20px)}',
+      '.dsh-dm-tool-chips{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}',
+      '.dsh-dm-tool-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:8px;',
+      'border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base,rgba(0,0,0,0.14));',
+      'color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;cursor:pointer}',
+      '.dsh-dm-tool-chip-on{border-color:var(--dsh-dm-accent);background:var(--dsh-dm-accent-soft);color:var(--dsh-dm-accent)}',
+      '.dsh-dm-tool-chip-risk.dsh-dm-tool-chip-on{border-color:#f59e0b;background:rgba(245,158,11,0.14);color:#f59e0b}',
+      '.dsh-dm-warn{margin-top:10px;padding:8px 12px;border-radius:9px;font-size:12px;line-height:1.45;',
+      'border:1px solid rgba(245,158,11,0.38);background:rgba(245,158,11,0.1);color:#f59e0b}',
+      '.dsh-dm-num-presets{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}',
+      '.dsh-dm-panel-foot{margin-top:16px;padding:12px 16px;border-radius:11px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;',
+      'background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,0.03));border:1px solid var(--dsw-alias-border-l1);',
+      'font-size:12.5px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-dm-panel-foot strong{color:var(--dsw-alias-label-primary);font-weight:500}',
     ].join('\n');
 
     function installStyles(ctx) {
@@ -1063,22 +1237,624 @@ window.__ModuleLoader__.load({
       };
     }
 
+    function createSettingsStore(defaultsStore) {
+      const listeners = new Set();
+      let state = {
+        value: null,
+        status: 'idle', // idle | loading | ready | saving | error
+        error: '',
+        savedFlash: false,
+      };
+      let inflight = null;
+      let flashTimer = 0;
+
+      const emit = () => {
+        for (const fn of [...listeners]) {
+          try { fn(); } catch {}
+        }
+      };
+
+      const syncDefaults = (val) => {
+        if (!defaultsStore || !val) return;
+        if (Object.prototype.hasOwnProperty.call(val, 'planner')) {
+          defaultsStore.setLocalPlanner(val.planner || null);
+        }
+        if (Object.prototype.hasOwnProperty.call(val, 'worker')) {
+          defaultsStore.setLocal(val.worker || null);
+        }
+      };
+
+      const load = () => {
+        if (inflight !== null) return inflight;
+        if (typeof fetch !== 'function') return Promise.resolve(state.value);
+        state = { ...state, status: state.value ? state.status : 'loading', error: '' };
+        emit();
+        const op = fetch(SETTINGS_ROUTE, { method: 'GET', cache: 'no-store' })
+          .then((res) => res.json())
+          .then((json) => {
+            if (json && json.ok === true && json.value) {
+              state = { value: json.value, status: 'ready', error: '', savedFlash: false };
+              syncDefaults(json.value);
+            } else {
+              state = {
+                ...state,
+                status: 'error',
+                error: (json && json.error && json.error.message) || 'Failed to load settings',
+              };
+            }
+            emit();
+            return state.value;
+          })
+          .catch((err) => {
+            state = { ...state, status: 'error', error: err instanceof Error ? err.message : String(err) };
+            emit();
+            return null;
+          })
+          .finally(() => { inflight = null; });
+        inflight = op;
+        return op;
+      };
+
+      const update = (patch) => {
+        if (typeof fetch !== 'function') return Promise.resolve(null);
+        state = { ...state, status: 'saving', error: '', savedFlash: false };
+        emit();
+        return fetch(SETTINGS_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(patch),
+        })
+          .then((res) => res.json())
+          .then((json) => {
+            if (json && json.ok === true && json.value) {
+              state = { value: json.value, status: 'ready', error: '', savedFlash: true };
+              syncDefaults(json.value);
+              if (flashTimer) clearTimeout(flashTimer);
+              flashTimer = setTimeout(() => {
+                flashTimer = 0;
+                state = { ...state, savedFlash: false };
+                emit();
+              }, 1800);
+            } else {
+              state = {
+                ...state,
+                status: 'error',
+                error: (json && json.error && json.error.message) || 'Save rejected',
+              };
+            }
+            emit();
+            return state.value;
+          })
+          .catch((err) => {
+            state = { ...state, status: 'error', error: err instanceof Error ? err.message : String(err) };
+            emit();
+            return null;
+          });
+      };
+
+      return {
+        get: () => state,
+        load,
+        update,
+        subscribe: (fn) => {
+          listeners.add(fn);
+          return () => { listeners.delete(fn); };
+        },
+        dispose: () => {
+          if (flashTimer) clearTimeout(flashTimer);
+          listeners.clear();
+        },
+      };
+    }
+
+    function DualPanelIcon() {
+      return React.createElement('svg', {
+        width: 16,
+        height: 16,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+      },
+        React.createElement('circle', { cx: 4, cy: 4.5, r: 2, stroke: 'currentColor', strokeWidth: 1.4 }),
+        React.createElement('circle', { cx: 12, cy: 11.5, r: 2, stroke: 'currentColor', strokeWidth: 1.4 }),
+        React.createElement('path', { d: 'M6 4.5H10C11.1 4.5 12 5.4 12 6.5V9.5', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        React.createElement('path', { d: 'M10 11.5H6C4.9 11.5 4 10.6 4 9.5V6.5', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeOpacity: 0.6 }),
+      );
+    }
+
+    function RoleSelectCard(props) {
+      const {
+        title,
+        desc,
+        route,
+        catalogValue,
+        showEffort,
+        disabled,
+        onChange,
+        t,
+      } = props;
+
+      const groups = catalogValue && Array.isArray(catalogValue.groups) ? catalogValue.groups : [];
+      const selectedProvider = route && route.provider ? route.provider : '';
+      const selectedModel = route && route.model ? route.model : '';
+      const selectedEffort = route && route.reasoningEffort ? route.reasoningEffort : '';
+      const activeGroup = groups.find((g) => g.id === selectedProvider) || null;
+      const models = activeGroup && Array.isArray(activeGroup.models) ? activeGroup.models : [];
+      const activeModel = models.find((m) => m.id === selectedModel) || null;
+      const efforts = showEffort && activeModel && activeModel.reasoning && Array.isArray(activeModel.reasoning.efforts)
+        ? activeModel.reasoning.efforts
+        : [];
+
+      const handleProviderChange = (e) => {
+        const provider = e.target.value;
+        if (!provider) {
+          onChange(null);
+          return;
+        }
+        const g = groups.find((item) => item.id === provider);
+        const firstModel = g && Array.isArray(g.models) && g.models.length > 0 ? g.models[0].id : '';
+        if (firstModel) onChange({ provider, model: firstModel });
+      };
+
+      const handleModelChange = (e) => {
+        const model = e.target.value;
+        if (!selectedProvider || !model) return;
+        onChange({ provider: selectedProvider, model });
+      };
+
+      const handleEffortChange = (e) => {
+        if (!selectedProvider || !selectedModel) return;
+        const effort = e.target.value;
+        onChange(effort ? { provider: selectedProvider, model: selectedModel, reasoningEffort: effort } : { provider: selectedProvider, model: selectedModel });
+      };
+
+      return React.createElement('section', { className: 'dsh-dm-card' },
+        React.createElement('div', { className: 'dsh-dm-card-head' },
+          React.createElement('div', null,
+            React.createElement('h3', { className: 'dsh-dm-card-title' }, title),
+            React.createElement('p', { className: 'dsh-dm-card-desc' }, desc),
+          ),
+          route ? React.createElement('button', {
+            type: 'button',
+            className: 'dsh-dm-btn dsh-dm-btn-ghost',
+            disabled,
+            onClick: () => onChange(null),
+          }, t('panel.field.clear')) : null,
+        ),
+        React.createElement('div', { className: showEffort ? 'dsh-dm-role-grid' : 'dsh-dm-role-grid dsh-dm-role-grid-2' },
+          React.createElement('label', { className: 'dsh-dm-field' },
+            React.createElement('span', { className: 'dsh-dm-label' }, t('panel.field.provider')),
+            React.createElement('select', {
+              className: 'dsh-dm-select',
+              value: selectedProvider,
+              disabled,
+              onChange: handleProviderChange,
+            },
+              React.createElement('option', { value: '' }, t('panel.field.selectProvider')),
+              groups.map((g) => React.createElement('option', { key: g.id, value: g.id }, g.name || g.id)),
+              selectedProvider && !activeGroup
+                ? React.createElement('option', { value: selectedProvider }, selectedProvider)
+                : null,
+            ),
+          ),
+          React.createElement('label', { className: 'dsh-dm-field' },
+            React.createElement('span', { className: 'dsh-dm-label' }, t('panel.field.model')),
+            React.createElement('select', {
+              className: 'dsh-dm-select',
+              value: selectedModel,
+              disabled: disabled || !selectedProvider,
+              onChange: handleModelChange,
+            },
+              React.createElement('option', { value: '' }, t('panel.field.selectModel')),
+              models.map((m) => React.createElement('option', { key: m.id, value: m.id }, m.name || m.id)),
+              selectedModel && !activeModel
+                ? React.createElement('option', { value: selectedModel }, selectedModel)
+                : null,
+            ),
+          ),
+          showEffort ? React.createElement('label', { className: 'dsh-dm-field' },
+            React.createElement('span', { className: 'dsh-dm-label' }, t('panel.field.effort')),
+            React.createElement('select', {
+              className: 'dsh-dm-select',
+              value: selectedEffort,
+              disabled: disabled || !selectedModel || efforts.length === 0,
+              onChange: handleEffortChange,
+            },
+              React.createElement('option', { value: '' }, t('panel.field.effortDefault')),
+              efforts.map((eff) => React.createElement('option', { key: eff.id, value: eff.id }, eff.name || eff.id)),
+              selectedEffort && !efforts.some((eff) => eff.id === selectedEffort)
+                ? React.createElement('option', { value: selectedEffort }, selectedEffort)
+                : null,
+            ),
+          ) : null,
+        ),
+      );
+    }
+
+    function createDualOrchestratorPanel({ ctx, catalog, settings, t }) {
+      return function DualOrchestratorPanel() {
+        const [, bump] = React.useState(0);
+        const rerender = React.useCallback(() => { bump((v) => v + 1); }, []);
+        const [tab, setTab] = React.useState('models'); // models | loop | guard
+        const [presetDraft, setPresetDraft] = React.useState('');
+        const [presetErr, setPresetErr] = React.useState('');
+        const [toolDraft, setToolDraft] = React.useState('');
+        const [timeoutDraft, setTimeoutDraft] = React.useState('');
+        const [budgetDraft, setBudgetDraft] = React.useState('');
+
+        React.useEffect(() => catalog.subscribe(rerender), [catalog, rerender]);
+        React.useEffect(() => settings.subscribe(rerender), [settings, rerender]);
+        React.useEffect(() => ctx.locale.subscribe(rerender), [ctx.locale, rerender]);
+        React.useEffect(() => {
+          void catalog.load(false);
+          void settings.load();
+        }, [catalog, settings]);
+
+        const st = settings.get();
+        const cfg = st.value;
+        const catalogValue = catalog.get().value;
+
+        React.useEffect(() => {
+          if (cfg) {
+            setTimeoutDraft(String(cfg.workerTimeoutSec ?? 900));
+            setBudgetDraft(String(cfg.maxWorkersPerTurn ?? 8));
+          }
+        }, [cfg && cfg.workerTimeoutSec, cfg && cfg.maxWorkersPerTurn]);
+
+        const writable = Boolean(cfg && cfg.writable);
+        const busy = st.status === 'saving' || st.status === 'loading';
+        const locked = !cfg || !writable || st.status === 'saving';
+
+        const statusBadge = st.status === 'saving'
+          ? React.createElement('span', { className: 'dsh-dm-panel-badge' }, t('panel.status.saving'))
+          : st.status === 'error'
+            ? React.createElement('span', { className: 'dsh-dm-panel-badge dsh-dm-panel-badge-err', title: st.error }, st.error)
+            : st.savedFlash
+              ? React.createElement('span', { className: 'dsh-dm-panel-badge dsh-dm-panel-badge-saved' }, '✓ ' + t('panel.status.saved'))
+              : (cfg && !writable)
+                ? React.createElement('span', { className: 'dsh-dm-panel-badge' }, t('panel.status.readonly'))
+                : null;
+
+        const presets = (cfg && cfg.presets && typeof cfg.presets === 'object') ? cfg.presets : {};
+        const presetNames = Object.keys(presets).sort();
+        const activePreset = (cfg && cfg.activePreset) || 'default';
+        const allowedTools = (cfg && Array.isArray(cfg.plannerAllowedTools)) ? cfg.plannerAllowedTools : [];
+        const defaultDenied = (cfg && Array.isArray(cfg.defaultDeniedTools)) ? cfg.defaultDeniedTools : [];
+        const allToolChips = Array.from(new Set([...defaultDenied, ...allowedTools])).sort();
+        const riskedAllowed = allowedTools.filter((name) => HIGH_RISK_TOOLS.has(name));
+
+        const handleSavePreset = () => {
+          const clean = presetDraft.trim().toLowerCase();
+          if (!PRESET_NAME_RE.test(clean) || clean === 'default') {
+            setPresetErr(t('panel.presets.invalid'));
+            return;
+          }
+          setPresetErr('');
+          setPresetDraft('');
+          void settings.update({
+            savePreset: {
+              name: clean,
+              planner: cfg.planner || null,
+              worker: cfg.worker || null,
+              fallback: cfg.fallback || null,
+            },
+          });
+        };
+
+        const handleCommitTimeout = () => {
+          const num = Number(timeoutDraft);
+          if (!Number.isFinite(num)) {
+            if (cfg) setTimeoutDraft(String(cfg.workerTimeoutSec));
+            return;
+          }
+          const clamped = Math.min(7200, Math.max(10, Math.round(num)));
+          setTimeoutDraft(String(clamped));
+          if (cfg && clamped !== cfg.workerTimeoutSec) void settings.update({ workerTimeoutSec: clamped });
+        };
+
+        const handleCommitBudget = () => {
+          const num = Number(budgetDraft);
+          if (!Number.isFinite(num)) {
+            if (cfg) setBudgetDraft(String(cfg.maxWorkersPerTurn));
+            return;
+          }
+          const clamped = Math.min(32, Math.max(1, Math.round(num)));
+          setBudgetDraft(String(clamped));
+          if (cfg && clamped !== cfg.maxWorkersPerTurn) void settings.update({ maxWorkersPerTurn: clamped });
+        };
+
+        const toggleAllowedTool = (toolName) => {
+          const next = allowedTools.includes(toolName)
+            ? allowedTools.filter((x) => x !== toolName)
+            : [...allowedTools, toolName];
+          void settings.update({ plannerAllowedTools: next });
+        };
+
+        const handleAddTool = () => {
+          const clean = toolDraft.trim();
+          if (!clean) return;
+          setToolDraft('');
+          if (!allowedTools.includes(clean)) {
+            void settings.update({ plannerAllowedTools: [...allowedTools, clean] });
+          }
+        };
+
+        const effectivePlannerText = cfg && cfg.effectiveDefaultPlanner
+          ? formatRouteArg(cfg.effectiveDefaultPlanner)
+          : t('panel.footer.unset');
+        const effectiveWorkerText = cfg && cfg.effectiveDefaultWorker
+          ? formatRouteArg(cfg.effectiveDefaultWorker)
+          : t('panel.footer.unset');
+
+        return React.createElement('div', { className: 'dsh-dm-panel' },
+          React.createElement('header', { className: 'dsh-dm-panel-head' },
+            React.createElement('div', null,
+              React.createElement('h1', { className: 'dsh-dm-panel-title' }, t('panel.title')),
+              React.createElement('p', { className: 'dsh-dm-panel-sub' }, t('panel.subtitle')),
+            ),
+            statusBadge,
+          ),
+          React.createElement('nav', { className: 'dsh-dm-tabs', role: 'tablist' },
+            ['models', 'loop', 'guard'].map((key) => React.createElement('button', {
+              key,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': tab === key ? 'true' : 'false',
+              className: tab === key ? 'dsh-dm-tab dsh-dm-tab-active' : 'dsh-dm-tab',
+              onClick: () => setTab(key),
+            }, t('panel.tab.' + key))),
+          ),
+          !cfg ? React.createElement('section', { className: 'dsh-dm-card' },
+            React.createElement('div', { className: 'dsh-dm-inline-row' },
+              React.createElement('span', null, st.status === 'error' ? st.error : t('panel.status.loading')),
+              st.status === 'error' ? React.createElement('button', {
+                type: 'button',
+                className: 'dsh-dm-btn',
+                onClick: () => { void settings.load(); },
+              }, t('retry')) : null,
+            ),
+          ) : null,
+          cfg && tab === 'models' ? React.createElement(React.Fragment, null,
+            React.createElement('p', { className: 'dsh-dm-intro' }, t('panel.models.intro')),
+            React.createElement('section', { className: 'dsh-dm-card' },
+              React.createElement('div', { className: 'dsh-dm-card-head' },
+                React.createElement('h3', { className: 'dsh-dm-card-title' }, t('panel.presets.title')),
+              ),
+              React.createElement('div', { className: 'dsh-dm-preset-list' },
+                React.createElement('button', {
+                  type: 'button',
+                  className: activePreset === 'default' ? 'dsh-dm-preset-chip dsh-dm-preset-chip-active' : 'dsh-dm-preset-chip',
+                  disabled: locked,
+                  onClick: () => { void settings.update({ selectPreset: 'default' }); },
+                }, t('panel.presets.default')),
+                presetNames.map((name) => React.createElement('span', {
+                  key: name,
+                  className: activePreset === name ? 'dsh-dm-preset-chip dsh-dm-preset-chip-active' : 'dsh-dm-preset-chip',
+                },
+                  React.createElement('button', {
+                    type: 'button',
+                    style: { border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer', padding: 0 },
+                    disabled: locked,
+                    onClick: () => { void settings.update({ selectPreset: name }); },
+                  }, name),
+                  React.createElement('button', {
+                    type: 'button',
+                    className: 'dsh-dm-preset-del',
+                    'aria-label': t('panel.presets.delete') + ' ' + name,
+                    disabled: locked,
+                    onClick: () => { void settings.update({ deletePreset: name }); },
+                  }, '×'),
+                )),
+              ),
+              React.createElement('div', { className: 'dsh-dm-inline-row' },
+                React.createElement('input', {
+                  type: 'text',
+                  className: 'dsh-dm-input',
+                  value: presetDraft,
+                  placeholder: t('panel.presets.placeholder'),
+                  disabled: locked,
+                  onChange: (e) => { setPresetDraft(e.target.value); setPresetErr(''); },
+                  onKeyDown: (e) => { if (e.key === 'Enter') handleSavePreset(); },
+                }),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'dsh-dm-btn dsh-dm-btn-accent',
+                  disabled: locked || presetDraft.trim() === '',
+                  onClick: handleSavePreset,
+                }, t('panel.presets.create')),
+              ),
+              presetErr ? React.createElement('p', { className: 'dsh-dm-warn', role: 'alert' }, presetErr) : null,
+            ),
+            React.createElement(RoleSelectCard, {
+              title: t('panel.role.planner'),
+              desc: t('panel.role.plannerDesc'),
+              route: cfg.planner,
+              catalogValue,
+              showEffort: true,
+              disabled: locked,
+              onChange: (route) => { void settings.update({ planner: route }); },
+              t,
+            }),
+            React.createElement(RoleSelectCard, {
+              title: t('panel.role.worker'),
+              desc: t('panel.role.workerDesc'),
+              route: cfg.worker,
+              catalogValue,
+              showEffort: true,
+              disabled: locked,
+              onChange: (route) => { void settings.update({ worker: route }); },
+              t,
+            }),
+            React.createElement(RoleSelectCard, {
+              title: t('panel.role.fallback'),
+              desc: t('panel.role.fallbackDesc'),
+              route: cfg.fallback,
+              catalogValue,
+              showEffort: false,
+              disabled: locked,
+              onChange: (route) => { void settings.update({ fallback: route }); },
+              t,
+            }),
+          ) : null,
+          cfg && tab === 'loop' ? React.createElement(React.Fragment, null,
+            React.createElement('section', { className: 'dsh-dm-card' },
+              React.createElement('h3', { className: 'dsh-dm-card-title' }, t('panel.loop.protocolTitle')),
+              React.createElement('p', { className: 'dsh-dm-card-desc' }, t('panel.loop.protocolDesc')),
+            ),
+            React.createElement('section', { className: 'dsh-dm-card' },
+              React.createElement('div', { className: 'dsh-dm-role-grid dsh-dm-role-grid-2' },
+                React.createElement('div', { className: 'dsh-dm-field' },
+                  React.createElement('span', { className: 'dsh-dm-label' }, t('panel.loop.timeoutTitle')),
+                  React.createElement('input', {
+                    type: 'number',
+                    min: 10,
+                    max: 7200,
+                    className: 'dsh-dm-input',
+                    value: timeoutDraft,
+                    disabled: locked,
+                    onChange: (e) => setTimeoutDraft(e.target.value),
+                    onBlur: handleCommitTimeout,
+                    onKeyDown: (e) => { if (e.key === 'Enter') handleCommitTimeout(); },
+                  }),
+                  React.createElement('span', { className: 'dsh-dm-card-desc' }, t('panel.loop.timeoutDesc')),
+                  React.createElement('div', { className: 'dsh-dm-num-presets' },
+                    [300, 900, 1800, 3600].map((sec) => React.createElement('button', {
+                      key: sec,
+                      type: 'button',
+                      className: cfg.workerTimeoutSec === sec ? 'dsh-dm-preset-chip dsh-dm-preset-chip-active' : 'dsh-dm-preset-chip',
+                      disabled: locked,
+                      onClick: () => { void settings.update({ workerTimeoutSec: sec }); },
+                    }, sec + 's')),
+                  ),
+                ),
+                React.createElement('div', { className: 'dsh-dm-field' },
+                  React.createElement('span', { className: 'dsh-dm-label' }, t('panel.loop.budgetTitle')),
+                  React.createElement('input', {
+                    type: 'number',
+                    min: 1,
+                    max: 32,
+                    className: 'dsh-dm-input',
+                    value: budgetDraft,
+                    disabled: locked,
+                    onChange: (e) => setBudgetDraft(e.target.value),
+                    onBlur: handleCommitBudget,
+                    onKeyDown: (e) => { if (e.key === 'Enter') handleCommitBudget(); },
+                  }),
+                  React.createElement('span', { className: 'dsh-dm-card-desc' }, t('panel.loop.budgetDesc')),
+                  React.createElement('div', { className: 'dsh-dm-num-presets' },
+                    [4, 8, 12, 16].map((cnt) => React.createElement('button', {
+                      key: cnt,
+                      type: 'button',
+                      className: cfg.maxWorkersPerTurn === cnt ? 'dsh-dm-preset-chip dsh-dm-preset-chip-active' : 'dsh-dm-preset-chip',
+                      disabled: locked,
+                      onClick: () => { void settings.update({ maxWorkersPerTurn: cnt }); },
+                    }, String(cnt))),
+                  ),
+                ),
+              ),
+            ),
+          ) : null,
+          cfg && tab === 'guard' ? React.createElement(React.Fragment, null,
+            React.createElement('section', { className: 'dsh-dm-card' },
+              React.createElement('div', { className: 'dsh-dm-card-head dsh-dm-card-head-tight' },
+                React.createElement('div', null,
+                  React.createElement('h3', { className: 'dsh-dm-card-title' }, t('panel.guard.toggleTitle')),
+                  React.createElement('p', { className: 'dsh-dm-card-desc' }, t('panel.guard.toggleDesc')),
+                ),
+                React.createElement('button', {
+                  type: 'button',
+                  role: 'switch',
+                  className: 'dsh-dm-switch',
+                  'data-on': cfg.plannerReadOnly ? '1' : '0',
+                  'aria-checked': cfg.plannerReadOnly ? 'true' : 'false',
+                  'aria-label': t('panel.guard.toggleTitle'),
+                  disabled: locked,
+                  onClick: () => { void settings.update({ plannerReadOnly: !cfg.plannerReadOnly }); },
+                }, React.createElement('span', { className: 'dsh-dm-switch-knob' })),
+              ),
+            ),
+            React.createElement('section', { className: 'dsh-dm-card' },
+              React.createElement('div', { className: 'dsh-dm-card-head' },
+                React.createElement('div', null,
+                  React.createElement('h3', { className: 'dsh-dm-card-title' }, t('panel.guard.allowedTitle')),
+                  React.createElement('p', { className: 'dsh-dm-card-desc' }, t('panel.guard.allowedDesc')),
+                ),
+              ),
+              React.createElement('div', { className: 'dsh-dm-tool-chips' },
+                allToolChips.map((toolName) => {
+                  const isOn = allowedTools.includes(toolName);
+                  const isRisk = HIGH_RISK_TOOLS.has(toolName);
+                  const cls = 'dsh-dm-tool-chip'
+                    + (isOn ? ' dsh-dm-tool-chip-on' : '')
+                    + (isRisk ? ' dsh-dm-tool-chip-risk' : '');
+                  return React.createElement('button', {
+                    key: toolName,
+                    type: 'button',
+                    className: cls,
+                    'aria-pressed': isOn ? 'true' : 'false',
+                    disabled: locked,
+                    onClick: () => toggleAllowedTool(toolName),
+                  }, toolName);
+                }),
+              ),
+              React.createElement('div', { className: 'dsh-dm-inline-row' },
+                React.createElement('input', {
+                  type: 'text',
+                  className: 'dsh-dm-input',
+                  value: toolDraft,
+                  placeholder: t('panel.guard.addPlaceholder'),
+                  disabled: locked,
+                  onChange: (e) => setToolDraft(e.target.value),
+                  onKeyDown: (e) => { if (e.key === 'Enter') handleAddTool(); },
+                }),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'dsh-dm-btn',
+                  disabled: locked || toolDraft.trim() === '',
+                  onClick: handleAddTool,
+                }, t('panel.guard.addBtn')),
+              ),
+              riskedAllowed.length > 0
+                ? React.createElement('div', { className: 'dsh-dm-warn', role: 'alert' },
+                  t('panel.guard.riskWarn', { tools: riskedAllowed.join(', ') }),
+                )
+                : null,
+            ),
+          ) : null,
+          cfg ? React.createElement('footer', { className: 'dsh-dm-panel-foot' },
+            React.createElement('span', null,
+              t('panel.footer.effective') + ': ',
+              React.createElement('strong', null, effectivePlannerText + ' → ' + effectiveWorkerText),
+            ),
+            React.createElement('span', null,
+              t('panel.footer.preset') + ': ',
+              React.createElement('strong', null, activePreset),
+            ),
+          ) : null,
+          busy ? null : null,
+        );
+      };
+    }
+
     const inject = ['slots', 'locale', 'remote', 'remote:session', 'remote:commands'];
 
     function apply(ctx) {
       const catalog = createCatalogStore(ctx);
       const defaults = createDefaultsStore();
+      const settings = createSettingsStore(defaults);
       const t = ctx.locale.bind(NS);
       installStyles(ctx);
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'dual-model-orchestrator: dictionaries');
       ctx.effect(() => () => {
         catalog.dispose();
         defaults.dispose();
+        settings.dispose();
       }, 'dual-model-orchestrator: stores');
       ctx.on('connection/reset', () => {
         catalog.reset();
         void catalog.load(false);
         void defaults.load();
+        void settings.load();
       });
       void catalog.load(false);
       void defaults.load();
@@ -1089,6 +1865,23 @@ window.__ModuleLoader__.load({
         id: 'dual-model-orchestrator',
         order: -1,
       }, Bar));
+
+      const Panel = createDualOrchestratorPanel({ ctx, catalog, settings, t });
+      ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist',
+        id: PANEL_ID,
+        order: 21,
+        label: () => ctx.locale.bind(NS)('panel.label'),
+        locale: NS,
+      }, DualPanelIcon)), 'dual-model-orchestrator: sidebar entry');
+
+      ctx.effect(() => ctx.slots.inject('main', function* () {
+        yield ctx.slots.register({
+          name: 'main',
+          key: PANEL_ID,
+          locale: NS,
+        }, Panel);
+      }), 'dual-model-orchestrator: settings panel');
     }
 
     return { inject, apply };

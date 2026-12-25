@@ -10,6 +10,7 @@
 
 相比单模型会话，它多了 3 件事：
 
+- **Claude 风格图形化界面**：左侧栏提供「双模型编排」独立设置页（模型/组合、循环与预算、护栏与工具三页签），通过 `/api/dual-orchestrator/settings` 自动保存并立即生效。
 - **双阶段 Plan/Execute 循环**：规划模型只读调研，通过 `dispatch_worker` 下发 `plan_handoff`/`followup`/`quick` 计划与 `replanIf` 回交条件，并将每次 `[HAND_BACK: ...]` 返回视为 `[plan review]` 审阅轮。
 - **输入框直选与阶段指示**：在输入框右侧工具栏提供 `双模型`、`规划 ▾` 与 `工作 ▾` 控件（支持推理强度级联与「设为新会话默认」），圆点颜色实时反映规划/执行/审阅阶段。
 - **会话日志为唯一真相**：开关、模型覆盖、当前阶段、派工次数、回退次数与上次结果均从标准会话事件纯函数折叠（`stateVersion: 3`），重开与分叉完全一致。
@@ -36,7 +37,7 @@ dsh plugin --profile web add https://github.com/Makesus/dsh-dual-model-orchestra
 # dsh plugin --profile web add github:Makesus/dsh-dual-model-orchestrator
 
 # 备选：Release .tgz 直链（无需 Git）
-# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v2.0.0/local-dual-model-orchestrator-2.0.0.tgz
+# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v2.1.0/local-dual-model-orchestrator-2.1.0.tgz
 ```
 
 **安装或升级后，务必重启对应 profile 的 Harness 进程并刷新浏览器。**

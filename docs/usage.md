@@ -14,7 +14,8 @@ Detailed reference for `@local/dual-model-orchestrator`. For quick installation 
 | `ctx.tools.register()` | Registers `dispatch_worker` (`host: 'independent'`) with two-phase Plan/Execute schemas (`mode`, `replanIf`, `checkpoint`, `outcome`) and per-turn budget enforcement |
 | `ctx.subagents.startActivation()` | Launches an isolated `spawn` subagent (`delivery: 'caller'`) with `agentOptions` set to the resolved worker route |
 | `ctx.systemPrompt.section()` | Injects the two-phase Plan/Execute & `[plan review]` protocol at order `3400` |
-| `ctx.connection.fetch.register()` | Serves `/api/dual-orchestrator/defaults` (`GET`/`POST`) and `/api/dual-orchestrator/models` (`GET`) for the browser UI |
+| `ctx.connection.fetch.register()` | Serves `/api/dual-orchestrator/defaults` (`GET`/`POST`), `/api/dual-orchestrator/settings` (`GET`/`POST`, live runtime overrides & named presets), and `/api/dual-orchestrator/models` (`GET`) for the browser UI |
+| `sidebar.panellist` & `main` (client) | Mounts the Claude-styled **Dual Orchestrator** settings page with tabbed **Models / Presets**, **Loop & Budget**, and **Guard & Tools** controls (auto-save, live effect without restart) |
 | `conversation.input.right` (client) | Mounts the `Dual` toggle chip (with Plan/Exec/Review dot state), `Plan ▾` selector, and `Work ▾` selector into the composer toolbar using DSH `0.4.0-alpha.1` `remote:session` / `remote:commands` service keys |
 | Filesystem | Persists global default routes and per-session baseline models in `$DSH_HOME/dual-model-orchestrator/defaults.json` |
 

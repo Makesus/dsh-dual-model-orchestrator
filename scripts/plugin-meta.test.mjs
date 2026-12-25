@@ -123,3 +123,10 @@ test('DSH 0.4.0-alpha.1 contract: colon remote service keys and no boolean ctx.o
   assert.equal(boolEventListener.test(clientSrc), false, 'client.js must not pass boolean 3rd arg to ctx.on/once')
   assert.equal(boolEventListener.test(indexSrc), false, 'index.js must not pass boolean 3rd arg to ctx.on/once')
 })
+
+test('client.js registers Claude-styled sidebar GUI panel and main slot', () => {
+  const clientSrc = readFileSync(join(ROOT, 'client.js'), 'utf8')
+  assert.match(clientSrc, /slots\.inject\('sidebar\.panellist'/, 'client.js must register sidebar.panellist entry')
+  assert.match(clientSrc, /slots\.inject\('main'/, 'client.js must register main settings panel')
+  assert.match(clientSrc, /\/api\/dual-orchestrator\/settings/, 'client.js must connect to settings API')
+})

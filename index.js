@@ -31,6 +31,9 @@ const COMMAND_NAME = 'dual'
 const TOOL_NAME = 'dispatch_worker'
 const DEFAULTS_ROUTE = '/api/dual-orchestrator/defaults'
 const MODELS_ROUTE = '/api/dual-orchestrator/models'
+const SETTINGS_ROUTE = '/api/dual-orchestrator/settings'
+const PRESET_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
+const MAX_PRESETS = 16
 
 const DEFAULT_DENIED_PLANNER_TOOLS = Object.freeze([
   'apply_patch',
@@ -591,11 +594,55 @@ function contentBlocksText(blocks) {
   return parts.join('\n').trim()
 }
 
+function sanitizeFallbackRoute(value) {
+  const parsed = parseRouteSpec(value)
+  return parsed ? { provider: parsed.provider, model: parsed.model } : null
+}
+
+function sanitizeToolList(value) {
+  if (!Array.isArray(value)) return undefined
+  return [...new Set(
+    value
+      .filter((item) => typeof item === 'string' && item.trim() !== '')
+      .map((item) => item.trim()),
+  )]
+}
+
+function sanitizePresets(value) {
+  const out = {}
+  if (!isRecord(value)) return out
+  let count = 0
+  for (const [rawName, rawPreset] of Object.entries(value)) {
+    if (count >= MAX_PRESETS) break
+    const name = rawName.trim().toLowerCase()
+    if (!PRESET_NAME_RE.test(name) || name === 'default' || !isRecord(rawPreset)) continue
+    out[name] = {
+      planner: parseRouteSpec(rawPreset.planner),
+      worker: parseRouteSpec(rawPreset.worker),
+      fallback: sanitizeFallbackRoute(rawPreset.fallback),
+    }
+    count += 1
+  }
+  return out
+}
+
 function readDefaultsFile(filePath) {
-  if (!filePath) return { planner: null, worker: null, baseModels: {} }
+  const empty = {
+    planner: null,
+    worker: null,
+    fallback: undefined,
+    presets: {},
+    activePreset: 'default',
+    plannerReadOnly: undefined,
+    plannerAllowedTools: undefined,
+    workerTimeoutSec: undefined,
+    maxWorkersPerTurn: undefined,
+    baseModels: {},
+  }
+  if (!filePath) return empty
   try {
     const raw = JSON.parse(readFileSync(filePath, 'utf8'))
-    if (!isRecord(raw)) return { planner: null, worker: null, baseModels: {} }
+    if (!isRecord(raw)) return empty
     const baseModels = {}
     if (isRecord(raw.baseModels)) {
       for (const [sid, val] of Object.entries(raw.baseModels)) {
@@ -603,13 +650,33 @@ function readDefaultsFile(filePath) {
         if (parsed) baseModels[sid] = parsed
       }
     }
+    const presets = sanitizePresets(raw.presets)
+    const rawActive = typeof raw.activePreset === 'string' ? raw.activePreset.trim().toLowerCase() : 'default'
+    const activePreset = rawActive === 'default' || Object.prototype.hasOwnProperty.call(presets, rawActive)
+      ? rawActive
+      : 'default'
+    const workerTimeoutSec = Number.isSafeInteger(raw.workerTimeoutSec)
+      ? integerOr(raw.workerTimeoutSec, DEFAULT_CONFIG.workerTimeoutSec, 10, 7200)
+      : undefined
+    const maxWorkersPerTurn = Number.isSafeInteger(raw.maxWorkersPerTurn)
+      ? integerOr(raw.maxWorkersPerTurn, DEFAULT_CONFIG.maxWorkersPerTurn, 1, 32)
+      : undefined
     return {
       planner: parseRouteSpec(raw.planner),
       worker: parseRouteSpec(raw.worker),
+      fallback: Object.prototype.hasOwnProperty.call(raw, 'fallback')
+        ? (raw.fallback === null ? null : sanitizeFallbackRoute(raw.fallback))
+        : undefined,
+      presets,
+      activePreset,
+      plannerReadOnly: typeof raw.plannerReadOnly === 'boolean' ? raw.plannerReadOnly : undefined,
+      plannerAllowedTools: sanitizeToolList(raw.plannerAllowedTools),
+      workerTimeoutSec,
+      maxWorkersPerTurn,
       baseModels,
     }
   } catch {
-    return { planner: null, worker: null, baseModels: {} }
+    return empty
   }
 }
 
@@ -736,10 +803,22 @@ export async function apply(ctx, rawConfig) {
   const loadedDefaults = readDefaultsFile(config.defaultsFile)
   let savedDefaultPlanner = loadedDefaults.planner
   let savedDefaultWorker = loadedDefaults.worker
+  let liveFallback = loadedDefaults.fallback !== undefined ? loadedDefaults.fallback : config.fallback
+  let savedPresets = loadedDefaults.presets || {}
+  let activePreset = loadedDefaults.activePreset || 'default'
+  let livePlannerReadOnly = loadedDefaults.plannerReadOnly !== undefined ? loadedDefaults.plannerReadOnly : config.plannerReadOnly
+  let livePlannerAllowedTools = loadedDefaults.plannerAllowedTools !== undefined ? loadedDefaults.plannerAllowedTools : [...config.plannerAllowedTools]
+  let liveWorkerTimeoutSec = loadedDefaults.workerTimeoutSec !== undefined ? loadedDefaults.workerTimeoutSec : config.workerTimeoutSec
+  let liveMaxWorkersPerTurn = loadedDefaults.maxWorkersPerTurn !== undefined ? loadedDefaults.maxWorkersPerTurn : config.maxWorkersPerTurn
   const savedBaseModels = loadedDefaults.baseModels || {}
   const turnDispatchState = new WeakMap()
-  const deniedSet = new Set(DEFAULT_DENIED_PLANNER_TOOLS)
-  for (const allowed of config.plannerAllowedTools) deniedSet.delete(allowed)
+  const deniedSet = new Set()
+  function rebuildDeniedSet() {
+    deniedSet.clear()
+    for (const tool of DEFAULT_DENIED_PLANNER_TOOLS) deniedSet.add(tool)
+    for (const allowed of livePlannerAllowedTools) deniedSet.delete(allowed)
+  }
+  rebuildDeniedSet()
 
   const projectionHandle = await ctx.sessionProjections.register(dualModelProjectionDefinition)
 
@@ -796,12 +875,38 @@ export async function apply(ctx, rawConfig) {
       writeDefaultsFile(config.defaultsFile, {
         planner: savedDefaultPlanner,
         worker: savedDefaultWorker,
+        fallback: liveFallback,
+        presets: savedPresets,
+        activePreset,
+        plannerReadOnly: livePlannerReadOnly,
+        plannerAllowedTools: livePlannerAllowedTools,
+        workerTimeoutSec: liveWorkerTimeoutSec,
+        maxWorkersPerTurn: liveMaxWorkersPerTurn,
         baseModels: savedBaseModels,
       })
       return true
     } catch (error) {
       logWarn(`could not write defaults file ${config.defaultsFile}: ${error instanceof Error ? error.message : String(error)}`)
       return false
+    }
+  }
+
+  function settingsSnapshot() {
+    return {
+      planner: savedDefaultPlanner,
+      worker: savedDefaultWorker,
+      fallback: liveFallback,
+      effectiveDefaultPlanner: effectiveDefaultPlanner(),
+      effectiveDefaultWorker: effectiveDefaultWorker(),
+      presets: savedPresets,
+      activePreset,
+      plannerReadOnly: livePlannerReadOnly,
+      plannerAllowedTools: [...livePlannerAllowedTools],
+      defaultDeniedTools: [...DEFAULT_DENIED_PLANNER_TOOLS],
+      workerTimeoutSec: liveWorkerTimeoutSec,
+      maxWorkersPerTurn: liveMaxWorkersPerTurn,
+      defaultsFile: config.defaultsFile || '',
+      writable: Boolean(config.defaultsFile),
     }
   }
 
@@ -899,7 +1004,7 @@ export async function apply(ctx, rawConfig) {
       `当前阶段：${st.phase}`,
       `当前规划模型：${formatRoute(effectivePlanner)}（来源：${pSource}）`,
       `当前工作模型：${formatRoute(effectiveWorker)}（来源：${wSource}）`,
-      `回退工作模型：${formatRoute(config.fallback)}`,
+      `回退工作模型：${formatRoute(liveFallback)}`,
       `默认规划模型：${formatRoute(effectiveDefaultPlanner())}`,
       `默认工作模型：${formatRoute(effectiveDefaultWorker())}`,
       `本会话已派工：${st.dispatchCount} 次（回退/重规划：${st.replanCount} 次，上次结果：${st.lastOutcome ?? '无'}）`,
@@ -1057,7 +1162,7 @@ export async function apply(ctx, rawConfig) {
         }
         return undefined
       }
-      if (!st.enabled || !config.plannerReadOnly) return undefined
+      if (!st.enabled || !livePlannerReadOnly) return undefined
       if (deniedSet.has(exec.name)) {
         return `[双模型只读护栏] 当前处于规划模型模式，禁止直接调用 "${exec.name}"。请将需要修改文件、运行命令或测试的工作整理为自包含简报，调用 ${TOOL_NAME} 交给工作模型执行。`
       }
@@ -1115,8 +1220,8 @@ export async function apply(ctx, rawConfig) {
           budget = { turnKey, count: 0 }
           turnDispatchState.set(agent.session, budget)
         }
-        if (budget.count >= config.maxWorkersPerTurn) {
-          throw new Error(`本轮用户任务已达到最大派工次数上限（${config.maxWorkersPerTurn}）。请先基于已有结果向用户汇报，或等待用户下一步指令。`)
+        if (budget.count >= liveMaxWorkersPerTurn) {
+          throw new Error(`本轮用户任务已达到最大派工次数上限（${liveMaxWorkersPerTurn}）。请先基于已有结果向用户汇报，或等待用户下一步指令。`)
         }
         budget.count += 1
 
@@ -1144,7 +1249,7 @@ export async function apply(ctx, rawConfig) {
             throw explainDelegationRefusal(error)
           }
           void Promise.resolve(activation.result).catch(() => {})
-          const timeoutMs = config.workerTimeoutSec * 1000
+          const timeoutMs = liveWorkerTimeoutSec * 1000
           const timeout = createTimeoutRace(timeoutMs, () => {
             void Promise.resolve(activation.dispose?.()).catch(() => {})
           })
@@ -1165,7 +1270,7 @@ export async function apply(ctx, rawConfig) {
           attempt = await runAttempt(activeWorker)
         } catch (error) {
           const failureCode = extractFailureCode(error)
-          const fb = selectFallbackRoute(activeWorker, config.fallback, failureCode, fallbackUsed)
+          const fb = selectFallbackRoute(activeWorker, liveFallback, failureCode, fallbackUsed)
           if (!fb.retry || exec.signal?.aborted) throw error
           fallbackUsed = true
           fallbackReason = failureCode
@@ -1178,7 +1283,7 @@ export async function apply(ctx, rawConfig) {
         const initialStopReason = typeof attempt.result?.stopReason === 'string' ? attempt.result.stopReason : 'unknown'
         if (initialStopReason !== 'completed' && !fallbackUsed && !exec.signal?.aborted) {
           const failureCode = extractFailureCode(attempt.result)
-          const fb = selectFallbackRoute(activeWorker, config.fallback, failureCode, fallbackUsed)
+          const fb = selectFallbackRoute(activeWorker, liveFallback, failureCode, fallbackUsed)
           if (fb.retry) {
             fallbackUsed = true
             fallbackReason = failureCode
@@ -1348,11 +1453,186 @@ export async function apply(ctx, rawConfig) {
           return Response.json({ ok: true, value: { groups, default: effectiveDefaultWorker() } }, { headers: { 'cache-control': 'no-store' } })
         },
       }), 'dual-model-orchestrator: models route')
+
+      cCtx.effect(() => registerFetch({
+        path: SETTINGS_ROUTE,
+        methods: ['GET', 'POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          if (request.method === 'GET') {
+            return Response.json({ ok: true, value: settingsSnapshot() }, { headers: { 'cache-control': 'no-store' } })
+          }
+          let body = {}
+          try {
+            body = await request.json()
+          } catch {
+            return Response.json({ ok: false, error: { code: 'bad-request', message: 'Invalid JSON body' } }, { status: 400 })
+          }
+          if (!isRecord(body)) {
+            return Response.json({ ok: false, error: { code: 'bad-request', message: 'Body must be a JSON object' } }, { status: 400 })
+          }
+
+          if (typeof body.deletePreset === 'string') {
+            const name = body.deletePreset.trim().toLowerCase()
+            if (name === 'default' || !PRESET_NAME_RE.test(name)) {
+              return Response.json({ ok: false, error: { code: 'invalid-preset', message: 'Invalid preset name' } }, { status: 400 })
+            }
+            if (Object.prototype.hasOwnProperty.call(savedPresets, name)) {
+              const nextPresets = { ...savedPresets }
+              delete nextPresets[name]
+              savedPresets = nextPresets
+              if (activePreset === name) activePreset = 'default'
+            }
+          }
+
+          if (isRecord(body.savePreset)) {
+            const name = typeof body.savePreset.name === 'string' ? body.savePreset.name.trim().toLowerCase() : ''
+            if (!PRESET_NAME_RE.test(name) || name === 'default') {
+              return Response.json({ ok: false, error: { code: 'invalid-preset', message: 'Preset name must match /^[a-z0-9][a-z0-9-]{0,31}$/ and not be "default"' } }, { status: 400 })
+            }
+            if (!Object.prototype.hasOwnProperty.call(savedPresets, name) && Object.keys(savedPresets).length >= MAX_PRESETS) {
+              return Response.json({ ok: false, error: { code: 'too-many-presets', message: `Maximum ${MAX_PRESETS} presets allowed` } }, { status: 400 })
+            }
+            const nextPlanner = body.savePreset.planner === null || body.savePreset.planner === undefined
+              ? savedDefaultPlanner
+              : parseRouteSpec(body.savePreset.planner)
+            const nextWorker = body.savePreset.worker === null || body.savePreset.worker === undefined
+              ? savedDefaultWorker
+              : parseRouteSpec(body.savePreset.worker)
+            const nextFallback = body.savePreset.fallback === undefined
+              ? liveFallback
+              : (body.savePreset.fallback === null ? null : sanitizeFallbackRoute(body.savePreset.fallback))
+            savedPresets = {
+              ...savedPresets,
+              [name]: { planner: nextPlanner, worker: nextWorker, fallback: nextFallback },
+            }
+            activePreset = name
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'presets')) {
+            if (!isRecord(body.presets)) {
+              return Response.json({ ok: false, error: { code: 'invalid-presets', message: 'presets must be an object' } }, { status: 400 })
+            }
+            savedPresets = sanitizePresets(body.presets)
+            if (activePreset !== 'default' && !Object.prototype.hasOwnProperty.call(savedPresets, activePreset)) {
+              activePreset = 'default'
+            }
+          }
+
+          if (typeof body.selectPreset === 'string') {
+            const name = body.selectPreset.trim().toLowerCase()
+            if (name === 'default') {
+              activePreset = 'default'
+            } else if (Object.prototype.hasOwnProperty.call(savedPresets, name)) {
+              const preset = savedPresets[name]
+              activePreset = name
+              savedDefaultPlanner = preset.planner ?? null
+              savedDefaultWorker = preset.worker ?? null
+              liveFallback = preset.fallback ?? null
+            } else {
+              return Response.json({ ok: false, error: { code: 'unknown-preset', message: `Preset "${name}" not found` } }, { status: 404 })
+            }
+          } else if (typeof body.activePreset === 'string') {
+            const name = body.activePreset.trim().toLowerCase()
+            if (name === 'default' || Object.prototype.hasOwnProperty.call(savedPresets, name)) {
+              activePreset = name
+            } else {
+              return Response.json({ ok: false, error: { code: 'unknown-preset', message: `Preset "${name}" not found` } }, { status: 404 })
+            }
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'planner')) {
+            if (body.planner === null) {
+              savedDefaultPlanner = null
+            } else {
+              const pRoute = parseRouteSpec(body.planner)
+              if (!pRoute) return Response.json({ ok: false, error: { code: 'invalid-route', message: 'Invalid planner model route' } }, { status: 400 })
+              const check = await validateRoute(pRoute, request.signal)
+              if (!check.ok) return Response.json({ ok: false, error: { code: 'unknown-model', message: check.message } }, { status: 400 })
+              savedDefaultPlanner = check.route ?? pRoute
+            }
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'worker')) {
+            if (body.worker === null) {
+              savedDefaultWorker = null
+            } else {
+              const wRoute = parseRouteSpec(body.worker)
+              if (!wRoute) return Response.json({ ok: false, error: { code: 'invalid-route', message: 'Invalid worker model route' } }, { status: 400 })
+              const check = await validateRoute(wRoute, request.signal)
+              if (!check.ok) return Response.json({ ok: false, error: { code: 'unknown-model', message: check.message } }, { status: 400 })
+              savedDefaultWorker = check.route ?? wRoute
+            }
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'fallback')) {
+            if (body.fallback === null) {
+              liveFallback = null
+            } else {
+              const fRoute = sanitizeFallbackRoute(body.fallback)
+              if (!fRoute) return Response.json({ ok: false, error: { code: 'invalid-route', message: 'Invalid fallback model route' } }, { status: 400 })
+              const check = await validateRoute(fRoute, request.signal)
+              if (!check.ok) return Response.json({ ok: false, error: { code: 'unknown-model', message: check.message } }, { status: 400 })
+              liveFallback = { provider: fRoute.provider, model: fRoute.model }
+            }
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'plannerReadOnly')) {
+            if (typeof body.plannerReadOnly !== 'boolean') {
+              return Response.json({ ok: false, error: { code: 'invalid-config', message: 'plannerReadOnly must be a boolean' } }, { status: 400 })
+            }
+            livePlannerReadOnly = body.plannerReadOnly
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'plannerAllowedTools')) {
+            const tools = sanitizeToolList(body.plannerAllowedTools)
+            if (!tools) {
+              return Response.json({ ok: false, error: { code: 'invalid-config', message: 'plannerAllowedTools must be an array of strings' } }, { status: 400 })
+            }
+            livePlannerAllowedTools = tools
+            rebuildDeniedSet()
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'workerTimeoutSec')) {
+            if (typeof body.workerTimeoutSec !== 'number' || !Number.isFinite(body.workerTimeoutSec)) {
+              return Response.json({ ok: false, error: { code: 'invalid-config', message: 'workerTimeoutSec must be a number' } }, { status: 400 })
+            }
+            liveWorkerTimeoutSec = integerOr(Math.round(body.workerTimeoutSec), liveWorkerTimeoutSec, 10, 7200)
+          }
+
+          if (Object.prototype.hasOwnProperty.call(body, 'maxWorkersPerTurn')) {
+            if (typeof body.maxWorkersPerTurn !== 'number' || !Number.isFinite(body.maxWorkersPerTurn)) {
+              return Response.json({ ok: false, error: { code: 'invalid-config', message: 'maxWorkersPerTurn must be a number' } }, { status: 400 })
+            }
+            liveMaxWorkersPerTurn = integerOr(Math.round(body.maxWorkersPerTurn), liveMaxWorkersPerTurn, 1, 32)
+          }
+
+          if (activePreset !== 'default' && Object.prototype.hasOwnProperty.call(savedPresets, activePreset)) {
+            if (
+              Object.prototype.hasOwnProperty.call(body, 'planner')
+              || Object.prototype.hasOwnProperty.call(body, 'worker')
+              || Object.prototype.hasOwnProperty.call(body, 'fallback')
+            ) {
+              savedPresets = {
+                ...savedPresets,
+                [activePreset]: {
+                  planner: savedDefaultPlanner,
+                  worker: savedDefaultWorker,
+                  fallback: liveFallback,
+                },
+              }
+            }
+          }
+
+          persistDefaults()
+          return Response.json({ ok: true, value: { ...settingsSnapshot(), saved: true } }, { headers: { 'cache-control': 'no-store' } })
+        },
+      }), 'dual-model-orchestrator: settings route')
       return undefined
     })
   }
 
-  logInfo(`active defaultWorker=${formatRoute(effectiveDefaultWorker())} plannerReadOnly=${config.plannerReadOnly} timeout=${config.workerTimeoutSec}s maxWorkersPerTurn=${config.maxWorkersPerTurn}`)
+  logInfo(`active defaultWorker=${formatRoute(effectiveDefaultWorker())} plannerReadOnly=${livePlannerReadOnly} timeout=${liveWorkerTimeoutSec}s maxWorkersPerTurn=${liveMaxWorkersPerTurn}`)
 }
 
 export const __test = Object.freeze({
@@ -1364,6 +1644,7 @@ export const __test = Object.freeze({
   PROJECTION_KEY,
   COMMAND_NAME,
   TOOL_NAME,
+  SETTINGS_ROUTE,
   routesEqual,
   extractFailureCode,
   describeRouteFailure,

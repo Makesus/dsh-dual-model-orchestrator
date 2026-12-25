@@ -10,6 +10,7 @@ Turn any DeepSeek Harness root session into a two-phase Plan/Execute orchestrato
 
 Compared to using a single model session, it adds 3 things:
 
+- **Claude-styled GUI panel**: sidebar **Dual Orchestrator** page with tabbed Models/Presets, Loop & Budget, and Guard & Tools controls that auto-save and apply immediately via `/api/dual-orchestrator/settings`.
 - **Two-phase Plan/Execute loop**: the planner inspects read-only, sends `plan_handoff`/`followup`/`quick` plans with `replanIf` triggers via `dispatch_worker`, and treats every return (`[HAND_BACK: ...]`) as a `[plan review]` turn.
 - **Composer model selectors & phase indicator**: pick planner and worker models (plus reasoning effort) from the message composer toolbar, persist defaults for new sessions, and see live Plan/Exec/Review dot states.
 - **Log-folded session state**: enabled state, routes, phase, dispatch count, replan count, and last outcome fold purely from standard session events (`stateVersion: 3`) for exact resume and fork behavior.
@@ -36,7 +37,7 @@ dsh plugin --profile web add https://github.com/Makesus/dsh-dual-model-orchestra
 # dsh plugin --profile web add github:Makesus/dsh-dual-model-orchestrator
 
 # Alternative: release tarball (no Git required)
-# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v2.0.0/local-dual-model-orchestrator-2.0.0.tgz
+# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v2.1.0/local-dual-model-orchestrator-2.1.0.tgz
 ```
 
 **After installing or upgrading, restart the Harness process for that profile and refresh your browser.**
