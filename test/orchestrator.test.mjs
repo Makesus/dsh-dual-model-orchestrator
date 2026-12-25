@@ -18,6 +18,7 @@ import {
   normalizeConfig,
   parseDualCommand,
   parseRouteSpec,
+  parseWorkerHandBack,
   selectFallbackRoute,
 } from '../index.js'
 
@@ -252,6 +253,7 @@ test('parseDualCommand covers all subcommands', () => {
 
 test('projection folds standard events purely and ignores failed commands', () => {
   let state = dualModelProjectionDefinition.init()
+  assert.equal(dualModelProjectionDefinition.stateVersion, 3)
   const unchanged = applyDualModelProjection(state, { type: 'assistant/message', data: {} })
   assert.equal(unchanged, state)
 
@@ -261,30 +263,149 @@ test('projection folds standard events purely and ignores failed commands', () =
     enabled: true,
     planner: null,
     worker: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+    phase: 'planning',
     dispatchCount: 0,
+    replanCount: 0,
+    lastOutcome: null,
   })
 
   // Failed command must NOT overwrite worker or enabled
   state = applyDualModelProjection(state, { type: 'command/run', data: { commandId: '2', name: 'dual', args: 'off' } })
   state = applyDualModelProjection(state, { type: 'command/done', data: { commandId: '2', kind: 'error' } })
   assert.equal(state.enabled, true)
+  assert.equal(state.phase, 'planning')
 
+  // Dispatch transitions to executing, tool/result transitions to reviewing and tracks replanCount
   state = applyDualModelProjection(state, { type: 'tool/call', data: { name: 'dispatch_worker' } })
+  assert.equal(state.phase, 'executing')
+  assert.equal(state.dispatchCount, 1)
+
+  state = applyDualModelProjection(state, {
+    type: 'tool/result',
+    data: { name: 'dispatch_worker', value: { outcome: 'replan_needed' } },
+  })
+  assert.equal(state.phase, 'reviewing')
+  assert.equal(state.replanCount, 1)
+  assert.equal(state.lastOutcome, 'replan_needed')
+
+  // Next user message returns to planning phase
+  state = applyDualModelProjection(state, {
+    type: 'user/message',
+    data: { source: { kind: 'user' } },
+  })
+  assert.equal(state.phase, 'planning')
+
   const view = dualModelProjectionDefinition.wire.view(state)
-  assert.equal(view.dispatchCount, 1)
   assert.deepEqual(__test.dualModelViewSchema.parse(view), view)
   assert.deepEqual(__test.dualModelStateSchema.parse(state), state)
+
+  // Off transitions back to idle
+  state = applyDualModelProjection(state, { type: 'command/run', data: { commandId: '3', name: 'dual', args: 'off' } })
+  state = applyDualModelProjection(state, { type: 'command/done', data: { commandId: '3', kind: 'success' } })
+  assert.equal(state.enabled, false)
+  assert.equal(state.phase, 'idle')
 })
 
-test('buildWorkerBrief includes task, files, and acceptance', () => {
+test('parseWorkerHandBack handles tags, case insensitivity, last-tag-wins, and stopReason failures', () => {
+  assert.equal(parseWorkerHandBack('all good\n[HAND_BACK: completed]', 'completed'), 'completed')
+  assert.equal(parseWorkerHandBack('no tag here', 'completed'), 'completed')
+  assert.equal(parseWorkerHandBack('blocked\n[hand_back: REPLAN_NEEDED]', 'completed'), 'replan_needed')
+  assert.equal(parseWorkerHandBack('[HAND_BACK: completed]\nwait actually\n[HAND_BACK: needs_decision]', 'completed'), 'needs_decision')
+  assert.equal(parseWorkerHandBack('paused\n[HAND_BACK: checkpoint]', 'completed'), 'checkpoint')
+  assert.equal(parseWorkerHandBack('crashed', 'error'), 'failed')
+  assert.equal(parseWorkerHandBack('[HAND_BACK: completed]', 'error'), 'failed')
+  assert.equal(parseWorkerHandBack('[HAND_BACK: replan_needed]', 'error'), 'replan_needed')
+})
+
+test('buildWorkerBrief includes execution plan, mode, files, acceptance, replanIf, checkpoint, and hand-back format', () => {
   const brief = buildWorkerBrief({
     task: 'Create hello.txt',
+    mode: 'plan_handoff',
     files: ['tmp/hello.txt'],
     acceptance: 'File exists and contains timestamp',
+    replanIf: ['tmp directory is read-only'],
+    checkpoint: 'After creating hello.txt before running cleanup',
   })
+  assert.match(brief, /EXECUTION MODEL/)
+  assert.match(brief, /Hand-off mode: plan_handoff/)
+  assert.match(brief, /=== EXECUTION PLAN ===/)
   assert.match(brief, /Create hello\.txt/)
+  assert.match(brief, /=== TARGET FILES ===/)
   assert.match(brief, /tmp\/hello\.txt/)
+  assert.match(brief, /=== VERIFICATION & ACCEPTANCE ===/)
   assert.match(brief, /File exists and contains timestamp/)
+  assert.match(brief, /=== RE-PLAN \/ HAND-BACK CONDITIONS ===/)
+  assert.match(brief, /tmp directory is read-only/)
+  assert.match(brief, /=== REVIEW CHECKPOINT ===/)
+  assert.match(brief, /After creating hello\.txt before running cleanup/)
+  assert.match(brief, /\[HAND_BACK: completed\]/)
+  assert.match(brief, /\[HAND_BACK: replan_needed\]/)
+  assert.match(brief, /\[HAND_BACK: needs_decision\]/)
+  assert.match(brief, /\[HAND_BACK: checkpoint\]/)
+})
+
+test('dispatch_worker emits outcome and [plan review] guidance on replan_needed hand-back', async () => {
+  const h = createFakeHarness({
+    llmModels: { 'deepseek-official': ['deepseek-flash'] },
+  })
+  h.ctx.subagents.startActivation = async (spec) => {
+    h.activations.push(spec)
+    return {
+      childId: 'child-replan',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [{ type: 'text', text: 'Assumption failed.\n[HAND_BACK: replan_needed]' }],
+      }),
+      async dispose() {},
+    }
+  }
+  await apply(h.ctx, { worker: 'deepseek-official/deepseek-flash', defaultsFile: false })
+  const root = { session: h.makeSession({ id: 'root-rp' }) }
+  await h.runCommand(root, 'on')
+  h.addUserMessage(root, 'refactor module')
+  const tool = h.getTool()
+  const out = await tool.execute(
+    { task: 'step 1', mode: 'plan_handoff', replanIf: ['missing export'] },
+    { agent: root, signal: new AbortController().signal },
+  )
+  assert.equal(out.outcome, 'replan_needed')
+  assert.equal(out.mode, 'plan_handoff')
+  assert.equal(out.isError, undefined)
+  const rendered = tool.output.render({}, out)
+  assert.match(rendered[0].text, /\[plan review\]/)
+  assert.match(rendered[0].text, /Outcome: replan_needed/)
+  h.dispose()
+})
+
+test('getSessionState falls back to ctx.sessionProjections.stateOf when getProjections is unavailable', async () => {
+  const h = createFakeHarness()
+  const stateMap = new WeakMap()
+  h.ctx.sessionProjections = {
+    async register(def) {
+      return { dispose() {} }
+    },
+    stateOf(session) {
+      return stateMap.get(session)
+    },
+  }
+  await apply(h.ctx, { defaultsFile: false })
+  const root = { session: h.makeSession({ id: 'root-stateof' }) }
+  stateMap.set(root.session, {
+    enabled: true,
+    planner: null,
+    worker: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    phase: 'reviewing',
+    dispatchCount: 3,
+    replanCount: 1,
+    lastOutcome: 'checkpoint',
+  })
+  assert.match(String(h.getGuard()({ agent: root, name: 'write' })), /只读护栏/)
+  const status = await h.runCommand(root, 'status')
+  assert.equal(status.kind, 'success')
+  assert.match(status.text, /当前阶段：reviewing/)
+  assert.match(status.text, /回退\/重规划：1 次/)
+  assert.match(status.text, /上次结果：checkpoint/)
+  h.dispose()
 })
 
 test('apply wires command, read-only guard, dispatch_worker, and default persistence', async () => {

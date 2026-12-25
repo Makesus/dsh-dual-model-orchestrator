@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Dual-Model Orchestrator",
-    "description": "Adds planner and worker model selectors to the composer toolbar. When enabled, the session model acts as a read-only planner and dispatches self-contained tasks to the selected worker model subagent via dispatch_worker, with an option to persist the default worker model for new sessions.",
+    "description": "Two-phase Plan/Execute orchestrator with composer planner and worker model selectors. When enabled, the session model acts as a read-only planner that hands off structured plans via dispatch_worker (with replanIf triggers and [plan review] hand-back loop) to an isolated worker model subagent, with persistent defaults for new sessions.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -6,17 +6,17 @@
 
 ## 用两个模型分工规划与执行
 
-把任意 DeepSeek Harness 根会话变成只读规划模型，通过 `dispatch_worker` 将自包含任务简报派给独立的工作模型子代理执行。
+把任意 DeepSeek Harness 根会话变成双阶段 Plan/Execute 编排器：只读规划模型下发结构化执行计划给独立工作模型子代理，并在每次回交时进行审阅与重规划。
 
 相比单模型会话，它多了 3 件事：
 
-- **规划只读护栏**：开启双模型后，根会话上的写入、编辑、命令与通用子代理工具会被同步拦截，让规划模型专注于调研、拆解与验收。
-- **输入框直选与默认持久化**：在输入框右侧工具栏提供 `双模型`、`规划 ▾` 与 `工作 ▾` 控件（支持服务商搜索与推理强度级联），可勾选「设为新会话默认」。
-- **会话日志为唯一真相**：开关、规划/工作模型覆盖与派工次数均从标准 `command/run`、`command/done`、`tool/call` 事件纯函数折叠，重开与分叉完全一致。
+- **双阶段 Plan/Execute 循环**：规划模型只读调研，通过 `dispatch_worker` 下发 `plan_handoff`/`followup`/`quick` 计划与 `replanIf` 回交条件，并将每次 `[HAND_BACK: ...]` 返回视为 `[plan review]` 审阅轮。
+- **输入框直选与阶段指示**：在输入框右侧工具栏提供 `双模型`、`规划 ▾` 与 `工作 ▾` 控件（支持推理强度级联与「设为新会话默认」），圆点颜色实时反映规划/执行/审阅阶段。
+- **会话日志为唯一真相**：开关、模型覆盖、当前阶段、派工次数、回退次数与上次结果均从标准会话事件纯函数折叠（`stateVersion: 3`），重开与分叉完全一致。
 
 ## 安装
 
-需要 DeepSeek Harness `^0.3.0-rc.4`（推荐：**`0.3.0-rc.4`**），完整支持目标见 [compatibility.json](https://github.com/Makesus/dsh-dual-model-orchestrator/blob/main/compatibility.json)，打包资产见 [Releases](https://github.com/Makesus/dsh-dual-model-orchestrator/releases/latest)。
+需要 DeepSeek Harness `^0.4.0-alpha.1`（推荐：**`0.4.0-alpha.1`**），完整支持目标见 [compatibility.json](https://github.com/Makesus/dsh-dual-model-orchestrator/blob/main/compatibility.json)，打包资产见 [Releases](https://github.com/Makesus/dsh-dual-model-orchestrator/releases/latest)。
 
 ### 桌面端（HTTPS 链接，推荐）
 
@@ -36,7 +36,7 @@ dsh plugin --profile web add https://github.com/Makesus/dsh-dual-model-orchestra
 # dsh plugin --profile web add github:Makesus/dsh-dual-model-orchestrator
 
 # 备选：Release .tgz 直链（无需 Git）
-# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v1.3.0/local-dual-model-orchestrator-1.3.0.tgz
+# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v2.0.0/local-dual-model-orchestrator-2.0.0.tgz
 ```
 
 **安装或升级后，务必重启对应 profile 的 Harness 进程并刷新浏览器。**

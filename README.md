@@ -6,17 +6,17 @@
 
 ## Split planning and execution across two models
 
-Turn any DeepSeek Harness root session into a read-only planner that dispatches self-contained tasks to an isolated worker model subagent.
+Turn any DeepSeek Harness root session into a two-phase Plan/Execute orchestrator: a read-only planner hands off structured execution plans to an isolated worker model subagent and reviews every hand-back.
 
 Compared to using a single model session, it adds 3 things:
 
-- **Read-only planner guard**: write, edit, command, and generic subagent tools are blocked on the root session while dual-model mode is enabled, keeping the planner focused on investigation and review.
-- **Composer model selectors**: pick the planner and worker models (plus reasoning effort) directly from the message composer toolbar, with an option to persist defaults for new sessions.
-- **Log-folded session state**: enabled state, planner/worker overrides, and dispatch counts fold purely from standard `command/run`, `command/done`, and `tool/call` events for exact resume and fork behavior.
+- **Two-phase Plan/Execute loop**: the planner inspects read-only, sends `plan_handoff`/`followup`/`quick` plans with `replanIf` triggers via `dispatch_worker`, and treats every return (`[HAND_BACK: ...]`) as a `[plan review]` turn.
+- **Composer model selectors & phase indicator**: pick planner and worker models (plus reasoning effort) from the message composer toolbar, persist defaults for new sessions, and see live Plan/Exec/Review dot states.
+- **Log-folded session state**: enabled state, routes, phase, dispatch count, replan count, and last outcome fold purely from standard session events (`stateVersion: 3`) for exact resume and fork behavior.
 
 ## Install
 
-Requires DeepSeek Harness `^0.3.0-rc.4` (recommended: **`0.3.0-rc.4`**). See [compatibility.json](https://github.com/Makesus/dsh-dual-model-orchestrator/blob/main/compatibility.json) for the supported target list and [Releases](https://github.com/Makesus/dsh-dual-model-orchestrator/releases/latest) for packaged archives.
+Requires DeepSeek Harness `^0.4.0-alpha.1` (recommended: **`0.4.0-alpha.1`**). See [compatibility.json](https://github.com/Makesus/dsh-dual-model-orchestrator/blob/main/compatibility.json) for the supported target list and [Releases](https://github.com/Makesus/dsh-dual-model-orchestrator/releases/latest) for packaged archives.
 
 ### Desktop (HTTPS Git URL, recommended)
 
@@ -36,7 +36,7 @@ dsh plugin --profile web add https://github.com/Makesus/dsh-dual-model-orchestra
 # dsh plugin --profile web add github:Makesus/dsh-dual-model-orchestrator
 
 # Alternative: release tarball (no Git required)
-# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v1.3.0/local-dual-model-orchestrator-1.3.0.tgz
+# https://github.com/Makesus/dsh-dual-model-orchestrator/releases/download/v2.0.0/local-dual-model-orchestrator-2.0.0.tgz
 ```
 
 **After installing or upgrading, restart the Harness process for that profile and refresh your browser.**

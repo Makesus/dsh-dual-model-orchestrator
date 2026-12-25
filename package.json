@@ -1,9 +1,9 @@
 {
   "name": "@local/dual-model-orchestrator",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Dual-model planner/worker orchestration for DeepSeek Harness with composer model selectors and persistent default worker selection.",
+  "description": "Two-phase Plan/Execute dual-model orchestration for DeepSeek Harness with structured hand-back, composer model selectors, and persistent default worker selection.",
   "license": "MIT",
   "author": {
     "name": "Makesus",
@@ -51,7 +51,7 @@
   ],
   "engines": {
     "node": "^22.19.0 || >=24",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.4.0-alpha.1"
   },
   "scripts": {
     "test": "node --test test/orchestrator.test.mjs",

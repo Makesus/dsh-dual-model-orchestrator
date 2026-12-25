@@ -351,21 +351,37 @@ function makeRouteValidator() {
 
 const routeValidator = makeRouteValidator()
 
+const VALID_PHASES = new Set(['idle', 'planning', 'executing', 'reviewing'])
+const VALID_OUTCOMES = new Set(['completed', 'replan_needed', 'needs_decision', 'checkpoint', 'failed'])
+const REPLAN_OUTCOMES = new Set(['replan_needed', 'needs_decision', 'checkpoint', 'failed'])
+const VALID_MODES = new Set(['plan_handoff', 'followup', 'quick'])
+
 const dualModelStateSchema = {
   parse(value) {
     if (!isRecord(value)) throw new Error('dualModel state must be an object')
     if (typeof value.enabled !== 'boolean') throw new Error('dualModel.enabled must be boolean')
     const planner = routeValidator.parse(value.planner ?? null)
     const worker = routeValidator.parse(value.worker ?? null)
+    const phase = typeof value.phase === 'string' && VALID_PHASES.has(value.phase)
+      ? value.phase
+      : (value.enabled ? 'planning' : 'idle')
     const dispatchCount = Number.isSafeInteger(value.dispatchCount) && value.dispatchCount >= 0
       ? value.dispatchCount
       : 0
+    const replanCount = Number.isSafeInteger(value.replanCount) && value.replanCount >= 0
+      ? value.replanCount
+      : 0
+    const lastOutcome = value.lastOutcome === null || value.lastOutcome === undefined
+      ? null
+      : typeof value.lastOutcome === 'string' && VALID_OUTCOMES.has(value.lastOutcome)
+        ? value.lastOutcome
+        : null
     const running = value.running === null || value.running === undefined
       ? null
       : isRecord(value.running) && typeof value.running.commandId === 'string' && typeof value.running.args === 'string'
         ? { commandId: value.running.commandId, args: value.running.args }
         : null
-    return { enabled: value.enabled, planner, worker, dispatchCount, running }
+    return { enabled: value.enabled, planner, worker, phase, dispatchCount, replanCount, lastOutcome, running }
   },
   safeParse(value) {
     try {
@@ -382,10 +398,21 @@ const dualModelViewSchema = {
     if (typeof value.enabled !== 'boolean') throw new Error('dualModel.view.enabled must be boolean')
     const planner = routeValidator.parse(value.planner ?? null)
     const worker = routeValidator.parse(value.worker ?? null)
+    const phase = typeof value.phase === 'string' && VALID_PHASES.has(value.phase)
+      ? value.phase
+      : (value.enabled ? 'planning' : 'idle')
     const dispatchCount = Number.isSafeInteger(value.dispatchCount) && value.dispatchCount >= 0
       ? value.dispatchCount
       : 0
-    return { enabled: value.enabled, planner, worker, dispatchCount }
+    const replanCount = Number.isSafeInteger(value.replanCount) && value.replanCount >= 0
+      ? value.replanCount
+      : 0
+    const lastOutcome = value.lastOutcome === null || value.lastOutcome === undefined
+      ? null
+      : typeof value.lastOutcome === 'string' && VALID_OUTCOMES.has(value.lastOutcome)
+        ? value.lastOutcome
+        : null
+    return { enabled: value.enabled, planner, worker, phase, dispatchCount, replanCount, lastOutcome }
   },
   safeParse(value) {
     try {
@@ -394,6 +421,21 @@ const dualModelViewSchema = {
       return { success: false, error }
     }
   },
+}
+
+/**
+ * Parse a structured hand-back tag emitted by the execution model.
+ * Uses the last matching `[HAND_BACK: ...]` marker if multiple appear.
+ */
+export function parseWorkerHandBack(output, stopReason = 'completed') {
+  const text = typeof output === 'string' ? output : ''
+  const matches = [...text.matchAll(/\[HAND_BACK:\s*(completed|replan_needed|needs_decision|checkpoint)\]/gi)]
+  const lastTag = matches.length > 0 ? matches[matches.length - 1][1].toLowerCase() : null
+  if (stopReason !== 'completed') {
+    if (lastTag && lastTag !== 'completed') return lastTag
+    return 'failed'
+  }
+  return lastTag ?? 'completed'
 }
 
 /** Pure projection reducer for `dualModel`. */
@@ -414,36 +456,68 @@ export function applyDualModelProjection(state, event) {
     const parsed = parseDualCommand(args)
     if (parsed.action === 'on') {
       const nextWorker = parsed.worker !== null ? parsed.worker : state.worker
-      return { enabled: true, planner: state.planner ?? null, worker: nextWorker, dispatchCount: state.dispatchCount, running: null }
+      return { ...state, enabled: true, planner: state.planner ?? null, worker: nextWorker, phase: 'planning', running: null }
     }
     if (parsed.action === 'off') {
-      return { enabled: false, planner: state.planner ?? null, worker: state.worker, dispatchCount: state.dispatchCount, running: null }
+      return { ...state, enabled: false, planner: state.planner ?? null, worker: state.worker, phase: 'idle', running: null }
     }
     if (parsed.action === 'planner') {
-      return { enabled: state.enabled, planner: parsed.planner, worker: state.worker, dispatchCount: state.dispatchCount, running: null }
+      return { ...state, planner: parsed.planner, running: null }
     }
     if (parsed.action === 'planner_reset') {
-      return { enabled: state.enabled, planner: null, worker: state.worker, dispatchCount: state.dispatchCount, running: null }
+      return { ...state, planner: null, running: null }
     }
     if (parsed.action === 'worker') {
-      return { enabled: state.enabled, planner: state.planner ?? null, worker: parsed.worker, dispatchCount: state.dispatchCount, running: null }
+      return { ...state, worker: parsed.worker, running: null }
     }
     if (parsed.action === 'worker_reset') {
-      return { enabled: state.enabled, planner: state.planner ?? null, worker: null, dispatchCount: state.dispatchCount, running: null }
+      return { ...state, worker: null, running: null }
     }
     return { ...state, running: null }
   }
+  if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+    if (!state.enabled) return state
+    return { ...state, phase: 'planning' }
+  }
   if (event.type === 'tool/call' && event.data?.name === TOOL_NAME) {
-    return { ...state, dispatchCount: state.dispatchCount + 1 }
+    return {
+      ...state,
+      dispatchCount: state.dispatchCount + 1,
+      phase: state.enabled ? 'executing' : state.phase,
+    }
+  }
+  if (event.type === 'tool/result' && event.data?.name === TOOL_NAME) {
+    const rawOutcome = event.data?.value?.outcome ?? event.data?.result?.outcome
+    const outcome = typeof rawOutcome === 'string' && VALID_OUTCOMES.has(rawOutcome)
+      ? rawOutcome
+      : (event.data?.isError === true ? 'failed' : 'completed')
+    const replanCount = REPLAN_OUTCOMES.has(outcome)
+      ? (state.replanCount ?? 0) + 1
+      : (state.replanCount ?? 0)
+    return {
+      ...state,
+      lastOutcome: outcome,
+      replanCount,
+      phase: state.enabled ? 'reviewing' : state.phase,
+    }
   }
   return state
 }
 
 export const dualModelProjectionDefinition = {
   key: PROJECTION_KEY,
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: dualModelStateSchema,
-  init: () => ({ enabled: false, planner: null, worker: null, dispatchCount: 0, running: null }),
+  init: () => ({
+    enabled: false,
+    planner: null,
+    worker: null,
+    phase: 'idle',
+    dispatchCount: 0,
+    replanCount: 0,
+    lastOutcome: null,
+    running: null,
+  }),
   apply: applyDualModelProjection,
   wire: {
     viewSchema: dualModelViewSchema,
@@ -451,30 +525,58 @@ export const dualModelProjectionDefinition = {
       enabled: state.enabled,
       planner: state.planner ?? null,
       worker: state.worker,
+      phase: state.phase ?? (state.enabled ? 'planning' : 'idle'),
       dispatchCount: state.dispatchCount,
+      replanCount: state.replanCount ?? 0,
+      lastOutcome: state.lastOutcome ?? null,
     }),
   },
 }
 
-/** Build a self-contained worker brief from structured dispatch_worker args. */
+/** Build a self-contained execution brief for the worker model. */
 export function buildWorkerBrief(args) {
+  const mode = typeof args.mode === 'string' && VALID_MODES.has(args.mode) ? args.mode : 'plan_handoff'
   const sections = [
-    'You are the WORKER agent executing a delegated task from a read-only PLANNER.',
-    'You have the full toolset. Execute the task thoroughly, verify your work with real command/file checks, and report concrete evidence (paths, outputs, failures).',
-    'Do not ask the planner to do edits or run commands for you. If something blocks you, state the exact blocker and what you already tried.',
+    'You are the EXECUTION MODEL in a two-phase Plan/Execute orchestrator receiving a hand-off from the read-only PLANNER.',
+    'You have the full toolset. Carry out the plan as written, in order, and verify with real command/file checks.',
+    'Handle small deviations yourself (a moved path, a missing import, a flaky retry). Do not improvise around broken assumptions or unmade design decisions — stop and hand back for [plan review] instead.',
+    `Hand-off mode: ${mode}`,
     '',
-    '=== TASK ===',
+    '=== EXECUTION PLAN ===',
     String(args.task ?? '').trim(),
   ]
   if (Array.isArray(args.files) && args.files.length > 0) {
     const cleaned = args.files.filter(f => typeof f === 'string' && f.trim() !== '').map(f => `- ${f.trim()}`)
     if (cleaned.length > 0) {
-      sections.push('', '=== RELEVANT FILES ===', cleaned.join('\n'))
+      sections.push('', '=== TARGET FILES ===', cleaned.join('\n'))
     }
   }
   if (typeof args.acceptance === 'string' && args.acceptance.trim() !== '') {
-    sections.push('', '=== ACCEPTANCE CRITERIA ===', args.acceptance.trim())
+    sections.push('', '=== VERIFICATION & ACCEPTANCE ===', args.acceptance.trim())
   }
+  const replanBullets = [
+    '- A verification command fails twice or something the plan assumed is missing or behaves differently.',
+    '- You would need to choose between approaches the plan did not choose, or edit files outside the plan scope.',
+  ]
+  if (Array.isArray(args.replanIf) && args.replanIf.length > 0) {
+    for (const item of args.replanIf) {
+      if (typeof item === 'string' && item.trim() !== '') replanBullets.push(`- ${item.trim()}`)
+    }
+  }
+  sections.push('', '=== RE-PLAN / HAND-BACK CONDITIONS ===', replanBullets.join('\n'))
+  if (typeof args.checkpoint === 'string' && args.checkpoint.trim() !== '') {
+    sections.push('', '=== REVIEW CHECKPOINT ===', args.checkpoint.trim())
+  }
+  sections.push(
+    '',
+    '=== HAND-BACK FORMAT ===',
+    'Include concise sections for: Done, Verification (exact commands + outputs), and Divergence / Blockers (if any).',
+    'End your final reply with exactly one hand-back tag on its own line:',
+    '- [HAND_BACK: completed] — plan completed and verified with evidence.',
+    '- [HAND_BACK: replan_needed] — a plan assumption failed or a verification failed twice; stop without improvising.',
+    '- [HAND_BACK: needs_decision] — a design or product decision not covered by the plan is needed.',
+    '- [HAND_BACK: checkpoint] — paused at the requested review checkpoint.',
+  )
   return sections.join('\n')
 }
 
@@ -549,16 +651,23 @@ function createTimeoutRace(timeoutMs, onTimeout) {
 }
 
 const PLANNER_GUIDANCE_TEXT = [
-  'DUAL-MODEL ORCHESTRATOR',
-  `This session may enable dual-model mode via /dual on (or the composer toggle).`,
-  `When dual-model mode is ENABLED, you are the read-only PLANNER: file-writing, command-execution, and generic subagent tools are blocked by guard. Investigate with read-only tools, design the plan, and call \`${TOOL_NAME}\` with a self-contained brief (task, relevant files, and acceptance criteria) to delegate execution to the user-selected worker model.`,
-  `Review the worker's returned output and evidence carefully. Always check the returned \`worker\` (and \`fallbackUsed\` when present) so you accurately report which model executed the task. If criteria are not met, dispatch a targeted follow-up brief. Never claim completion without evidence from the worker report.`,
-  `When dual-model mode is DISABLED, work normally as a single model and do not call \`${TOOL_NAME}\`.`,
+  'DUAL-MODEL ORCHESTRATOR (TWO-PHASE PLAN / EXECUTE PROTOCOL)',
+  'Every user message starts in PLAN mode on the read-only planner model.',
+  'When dual-model mode is ENABLED, write, edit, command, and generic subagent tools are blocked by guard. Match your planning depth to the task:',
+  '- Pure questions, reviews, or explanations: answer directly using read-only tools; do NOT call `' + TOOL_NAME + '`.',
+  '- Small, settled follow-ups: hand off immediately with `mode: "quick"` and a 1–2 sentence brief.',
+  '- Complex or multi-file tasks: investigate read-only, settle every design/API/ordering decision up front, and call `' + TOOL_NAME + '` with a self-contained execution plan (`mode: "plan_handoff"`): ordered steps, target files & symbols, exact changes, verification commands with expected results, pitfalls, and explicit `replanIf` triggers so the execution model hands back rather than improvising.',
+  'Treat every `' + TOOL_NAME + '` return as a `[plan review]` turn:',
+  '- Compare what the execution model did and verified against your plan.',
+  '- Always inspect `worker` (and `fallbackUsed` when present) so you accurately report which model executed the task.',
+  '- If `outcome` is `replan_needed`, `needs_decision`, `checkpoint`, or `failed`, either dispatch a corrected/remaining plan (`mode: "followup"`) or escalate the decision/blocker to the user. Never do the execution model\'s edits directly.',
+  '- When complete and verified with evidence, summarize concisely for the user and stop.',
+  'When dual-model mode is DISABLED, work normally as a single model and do not call `' + TOOL_NAME + '`.',
 ].join('\n')
 
 const DISPATCH_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['childId', 'worker', 'stopReason', 'output'],
+  required: ['childId', 'worker', 'stopReason', 'outcome', 'output'],
   properties: {
     childId: { type: 'string' },
     worker: { type: 'string' },
@@ -566,6 +675,11 @@ const DISPATCH_OUTPUT_SCHEMA = {
     fallbackUsed: { type: 'boolean' },
     fallbackReason: { type: 'string' },
     stopReason: { type: 'string' },
+    outcome: {
+      type: 'string',
+      enum: ['completed', 'replan_needed', 'needs_decision', 'checkpoint', 'failed'],
+    },
+    mode: { type: 'string' },
     diagnostic: { type: 'string' },
     output: { type: 'string' },
     isError: { type: 'boolean' },
@@ -579,11 +693,16 @@ const DISPATCH_PARAMETERS_SCHEMA = {
   properties: {
     task: {
       type: 'string',
-      description: 'Self-contained instructions for the worker model. Include exact context, constraints, and expected outputs because the worker starts with a clean session.',
+      description: 'Self-contained execution plan for the worker model. Include ordered steps, target files/symbols, exact changes, and expected outputs because the execution model starts with a clean session.',
     },
     title: {
       type: 'string',
       description: 'Short label for this worker task (shown in the subagent catalog).',
+    },
+    mode: {
+      type: 'string',
+      enum: ['plan_handoff', 'followup', 'quick'],
+      description: 'Hand-off mode: plan_handoff for a full plan, followup for continuing/re-planning after a [plan review], or quick for a small settled edit.',
     },
     files: {
       type: 'array',
@@ -593,6 +712,15 @@ const DISPATCH_PARAMETERS_SCHEMA = {
     acceptance: {
       type: 'string',
       description: 'Concrete acceptance criteria and verification commands the worker must run before reporting back.',
+    },
+    replanIf: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Specific signs that the plan is wrong or blocked and the worker must stop and hand back for [plan review] rather than improvising.',
+    },
+    checkpoint: {
+      type: 'string',
+      description: 'Optional milestone where the worker should pause and hand back for planner review before continuing.',
     },
   },
   additionalProperties: false,
@@ -616,19 +744,34 @@ export async function apply(ctx, rawConfig) {
   const projectionHandle = await ctx.sessionProjections.register(dualModelProjectionDefinition)
 
   function getSessionState(session) {
+    let view = null
     try {
-      const snap = ctx.sessionProjections.getProjections(session, [PROJECTION_KEY])
-      const view = snap?.values?.[PROJECTION_KEY]
-      if (isRecord(view) && typeof view.enabled === 'boolean') {
-        return {
-          enabled: view.enabled,
-          planner: parseRouteSpec(view.planner),
-          worker: parseRouteSpec(view.worker),
-          dispatchCount: Number.isSafeInteger(view.dispatchCount) ? view.dispatchCount : 0,
-        }
-      }
+      const snap = ctx.sessionProjections.getProjections?.(session, [PROJECTION_KEY])
+      view = snap?.values?.[PROJECTION_KEY] ?? null
     } catch {}
-    return { enabled: false, planner: null, worker: null, dispatchCount: 0 }
+    if (!isRecord(view) && typeof ctx.sessionProjections.stateOf === 'function') {
+      try {
+        view = ctx.sessionProjections.stateOf(session, PROJECTION_KEY) ?? null
+      } catch {}
+    }
+    if (isRecord(view) && typeof view.enabled === 'boolean') {
+      const phase = typeof view.phase === 'string' && VALID_PHASES.has(view.phase)
+        ? view.phase
+        : (view.enabled ? 'planning' : 'idle')
+      const lastOutcome = typeof view.lastOutcome === 'string' && VALID_OUTCOMES.has(view.lastOutcome)
+        ? view.lastOutcome
+        : null
+      return {
+        enabled: view.enabled,
+        planner: parseRouteSpec(view.planner),
+        worker: parseRouteSpec(view.worker),
+        phase,
+        dispatchCount: Number.isSafeInteger(view.dispatchCount) ? view.dispatchCount : 0,
+        replanCount: Number.isSafeInteger(view.replanCount) ? view.replanCount : 0,
+        lastOutcome,
+      }
+    }
+    return { enabled: false, planner: null, worker: null, phase: 'idle', dispatchCount: 0, replanCount: 0, lastOutcome: null }
   }
 
   function effectiveDefaultPlanner() {
@@ -753,12 +896,13 @@ export async function apply(ctx, rawConfig) {
     const wSource = st.worker ? '会话指定' : savedDefaultWorker ? '新会话默认' : config.worker ? '插件配置' : '未设置'
     return [
       `双模型模式：${st.enabled ? '已开启（规划只读）' : '已关闭'}`,
+      `当前阶段：${st.phase}`,
       `当前规划模型：${formatRoute(effectivePlanner)}（来源：${pSource}）`,
       `当前工作模型：${formatRoute(effectiveWorker)}（来源：${wSource}）`,
       `回退工作模型：${formatRoute(config.fallback)}`,
       `默认规划模型：${formatRoute(effectiveDefaultPlanner())}`,
       `默认工作模型：${formatRoute(effectiveDefaultWorker())}`,
-      `本会话已派工：${st.dispatchCount} 次`,
+      `本会话已派工：${st.dispatchCount} 次（回退/重规划：${st.replanCount} 次，上次结果：${st.lastOutcome ?? '无'}）`,
     ].join('\n')
   }
 
@@ -933,10 +1077,18 @@ export async function apply(ctx, rawConfig) {
           const workerLine = value.fallbackUsed && value.requestedWorker
             ? `Worker: ${value.worker} (fallback from ${value.requestedWorker}${value.fallbackReason ? `: ${value.fallbackReason}` : ''}; session: ${value.childId})`
             : `Worker: ${value.worker} (session: ${value.childId})`
-          const lines = [
+          const lines = []
+          if (value.outcome !== 'completed' || value.stopReason !== 'completed') {
+            lines.push(
+              `[plan review] Execution model handed back with outcome "${value.outcome}" (stopReason: ${value.stopReason}). Review what it did against the plan and either dispatch a corrected/remaining plan (mode: "followup") or report the blocker/decision to the user.`,
+              '',
+            )
+          }
+          lines.push(
             workerLine,
             `Stop reason: ${value.stopReason}`,
-          ]
+            `Outcome: ${value.outcome}`,
+          )
           if (value.diagnostic) lines.push(`Diagnostic: ${value.diagnostic}`)
           lines.push('', value.output || '(no output)')
           return [{ type: 'text', text: lines.join('\n') }]
@@ -1039,18 +1191,24 @@ export async function apply(ctx, rawConfig) {
         const result = attempt.result
         const output = contentBlocksText(result?.output)
         const stopReason = typeof result?.stopReason === 'string' ? result.stopReason : 'unknown'
+        const outcome = parseWorkerHandBack(output, stopReason)
+        const mode = typeof args.mode === 'string' && VALID_MODES.has(args.mode) ? args.mode : undefined
         const reportedRoute = effectiveRoute(activeWorker, fallbackUsed)
         const payload = {
           childId: String(attempt.activation.childId ?? ''),
           worker: formatRoute(reportedRoute),
           ...(fallbackUsed ? { requestedWorker: formatRoute(requestedWorker), fallbackUsed: true, fallbackReason } : {}),
           stopReason,
+          outcome,
+          ...(mode ? { mode } : {}),
           output,
           ...(result?.diagnostic ? { diagnostic: String(result.diagnostic) } : {}),
           ...(stopReason !== 'completed' ? { isError: true } : {}),
         }
         if (stopReason !== 'completed') {
           logWarn(`worker ${payload.worker} (${payload.childId}) ended with stopReason=${stopReason}`)
+        } else if (outcome !== 'completed') {
+          logInfo(`worker ${payload.worker} (${payload.childId}) handed back with outcome=${outcome}`)
         }
         return payload
       },
@@ -1201,6 +1359,8 @@ export const __test = Object.freeze({
   DEFAULT_CONFIG,
   DEFAULT_DENIED_PLANNER_TOOLS,
   FALLBACK_FAILURE_CODES,
+  VALID_PHASES,
+  VALID_OUTCOMES,
   PROJECTION_KEY,
   COMMAND_NAME,
   TOOL_NAME,

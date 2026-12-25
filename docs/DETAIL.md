@@ -1,10 +1,10 @@
 # Dual-Model Orchestrator (`@local/dual-model-orchestrator`)
 
-Brings an Antigravity-style planner/worker split to DeepSeek Harness:
+Brings an Antigravity-style two-phase Plan/Execute orchestrator to DeepSeek Harness `0.4.0-alpha.1`:
 
-- **Planner model**: the session's selected model. When enabled, it is guarded to stay read-only and dispatches self-contained tasks to the worker model via `dispatch_worker`, then reviews and reports back.
-- **Worker model**: chosen from the composer toolbar's **Worker** selector. Runs as an isolated `spawn` subagent with the full toolset on the selected provider/model/effort route.
-- **Default persistence**: checking **Set as default for new sessions** saves the worker route to `$DSH_HOME/dual-model-orchestrator/defaults.json` for all future sessions.
+- **Planner model**: the session's selected model. When enabled, it stays read-only, writes self-contained execution plans (with `mode`, `replanIf`, and optional `checkpoint`) via `dispatch_worker`, and treats every return as a `[plan review]` turn.
+- **Worker model**: chosen from the composer toolbar's **Worker** selector. Runs as an isolated `spawn` subagent with the full toolset and reports back with `[HAND_BACK: completed|replan_needed|needs_decision|checkpoint]`.
+- **Phase indicator & persistence**: the toggle dot reflects live `Plan` / `Exec` / `Review` state folded purely from session events (`stateVersion: 3`), and **Set as default for new sessions** saves routes to `$DSH_HOME/dual-model-orchestrator/defaults.json`.
 
 ## Commands
 

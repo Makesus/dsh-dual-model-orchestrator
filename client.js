@@ -49,6 +49,9 @@ window.__ModuleLoader__.load({
       'default.checkbox': 'Set as default for new sessions',
       'state.saving': 'Applying…',
       'state.failed': 'Failed: {message}',
+      'phase.planning': 'Plan',
+      'phase.executing': 'Exec',
+      'phase.reviewing': 'Review',
     };
 
     const zh = {
@@ -74,6 +77,9 @@ window.__ModuleLoader__.load({
       'default.checkbox': '设为新会话默认',
       'state.saving': '正在应用…',
       'state.failed': '操作失败：{message}',
+      'phase.planning': '规划',
+      'phase.executing': '执行',
+      'phase.reviewing': '审阅',
     };
 
     /* Surface tokens match DSH's native MenuSurface & ModelSelect.module.css */
@@ -98,6 +104,8 @@ window.__ModuleLoader__.load({
       '.dsh-dm-chip-on{color:var(--dsw-alias-label-primary)}',
       '.dsh-dm-dot{width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:var(--dsw-alias-label-dimmed);transition:background 140ms ease}',
       '.dsh-dm-dot-on{background:var(--dsw-alias-state-success-primary,#10b981)}',
+      '.dsh-dm-dot-executing{background:var(--dsw-alias-state-warning-primary,#f59e0b)}',
+      '.dsh-dm-dot-reviewing{background:var(--dsw-alias-state-business-primary,#3b82f6)}',
       '.dsh-dm-role{color:var(--dsw-alias-label-caption);font-size:12px;flex:0 0 auto}',
       '.dsh-dm-model{display:block;min-width:0;max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}',
       '.dsh-dm-chip-on .dsh-dm-model,.dsh-dm-chip:hover .dsh-dm-model{color:var(--dsw-alias-label-primary)}',
@@ -797,6 +805,7 @@ window.__ModuleLoader__.load({
         const catalogValue = catalogState.value;
         const defaultsState = defaults.get();
         const enabled = Boolean(dualProjection && dualProjection.enabled);
+        const phase = enabled ? (dualProjection && dualProjection.phase ? dualProjection.phase : 'planning') : 'idle';
         const nativeModelRoute = plannerSelectionOf(catalogValue, modelProjection);
         const dualPlannerRoute = (dualProjection && dualProjection.planner)
           ? dualProjection.planner
@@ -952,15 +961,29 @@ window.__ModuleLoader__.load({
             .finally(() => { setSaving(false); });
         };
 
+        const phaseLabel = enabled && (phase === 'planning' || phase === 'executing' || phase === 'reviewing')
+          ? t('phase.' + phase)
+          : '';
+        const dotClass = !enabled
+          ? 'dsh-dm-dot'
+          : phase === 'executing'
+            ? 'dsh-dm-dot dsh-dm-dot-executing'
+            : phase === 'reviewing'
+              ? 'dsh-dm-dot dsh-dm-dot-reviewing'
+              : 'dsh-dm-dot dsh-dm-dot-on';
+        const toggleTitle = enabled
+          ? (phaseLabel ? t('toggle.title.on') + ' · ' + phaseLabel : t('toggle.title.on'))
+          : t('toggle.title.off');
+
         const toggleBtn = React.createElement('button', {
           type: 'button',
           className: enabled ? 'dsh-dm-chip dsh-dm-chip-on' : 'dsh-dm-chip',
           disabled: saving,
-          title: enabled ? t('toggle.title.on') : t('toggle.title.off'),
+          title: toggleTitle,
           'aria-pressed': enabled ? 'true' : 'false',
           onClick: handleToggle,
         },
-          React.createElement('span', { className: enabled ? 'dsh-dm-dot dsh-dm-dot-on' : 'dsh-dm-dot', 'aria-hidden': 'true' }),
+          React.createElement('span', { className: dotClass, 'aria-hidden': 'true' }),
           React.createElement('span', null, t('toggle.label')),
         );
 
@@ -1040,7 +1063,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    const inject = ['slots', 'locale', 'remote', 'remote.session', 'remote.commands'];
+    const inject = ['slots', 'locale', 'remote', 'remote:session', 'remote:commands'];
 
     function apply(ctx) {
       const catalog = createCatalogStore(ctx);

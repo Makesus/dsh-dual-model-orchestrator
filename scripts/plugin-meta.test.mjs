@@ -106,3 +106,20 @@ test('package manifest remains eligible for DSH loading and updates', () => {
   assert.ok(isCoveredByFiles('README.md', PKG.files ?? []), 'package.json files must include README.md')
   assert.ok(isCoveredByFiles('README_ZH.md', PKG.files ?? []), 'package.json files must include README_ZH.md')
 })
+
+test('DSH 0.4.0-alpha.1 contract: colon remote service keys and no boolean ctx.on/once arg', () => {
+  const clientSrc = readFileSync(join(ROOT, 'client.js'), 'utf8')
+  const indexSrc = readFileSync(join(ROOT, 'index.js'), 'utf8')
+
+  const injectMatch = clientSrc.match(/const\s+inject\s*=\s*\[([^\]]+)\]/)
+  assert.ok(injectMatch, 'client.js must declare const inject = [...]')
+  const injectList = injectMatch[1]
+  assert.match(injectList, /'remote:session'/, 'client.js must inject remote:session')
+  assert.match(injectList, /'remote:commands'/, 'client.js must inject remote:commands')
+  assert.equal(/'remote\.session'/.test(injectList), false, 'client.js must not inject legacy remote.session')
+  assert.equal(/'remote\.commands'/.test(injectList), false, 'client.js must not inject legacy remote.commands')
+
+  const boolEventListener = /ctx\.(?:on|once)\([^,]+,[^,]+,\s*(?:true|false)\s*\)/
+  assert.equal(boolEventListener.test(clientSrc), false, 'client.js must not pass boolean 3rd arg to ctx.on/once')
+  assert.equal(boolEventListener.test(indexSrc), false, 'index.js must not pass boolean 3rd arg to ctx.on/once')
+})

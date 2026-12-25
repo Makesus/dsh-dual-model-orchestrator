@@ -6,7 +6,7 @@ Contributions are welcome: focused bug fixes, precise reproductions, documentati
 
 When reporting an issue, include the plugin version, exact DeepSeek Harness host version, OS, Node version, and profile. For Desktop, note both the application version and its embedded Harness version. Remove credentials or private config from logs.
 
-[compatibility.json](compatibility.json) is the single source of truth for supported and recommended DSH host versions. Currently targeted host: `0.3.0-rc.4` (`recommended`).
+[compatibility.json](compatibility.json) is the single source of truth for supported and recommended DSH host versions. Currently targeted host: `0.4.0-alpha.1` (`recommended`).
 
 ## Develop and verify a focused change
 

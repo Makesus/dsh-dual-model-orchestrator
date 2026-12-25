@@ -4,7 +4,7 @@ Following the layered verification convention, this document separates what is a
 
 ## Layer 0: Recorded Scope
 
-- Target host declared in [compatibility.json](../compatibility.json): DeepSeek Harness `0.3.0-rc.4` (`recommended`).
+- Target host declared in [compatibility.json](../compatibility.json): DeepSeek Harness `0.4.0-alpha.1` (`recommended`).
 - Node runtime verified locally: Node `24.21.0` (Windows).
 
 ## Layer 1: Offline Automated Checks

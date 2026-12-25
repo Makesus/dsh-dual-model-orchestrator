@@ -1,10 +1,10 @@
 # 双模型编排（@local/dual-model-orchestrator）
 
-在 DeepSeek Harness 中实现类似 Antigravity 的双模型分工模式：
+在 DeepSeek Harness `0.4.0-alpha.1` 中实现以 Antigravity Orchestrator 为蓝本的双阶段 Plan/Execute 编排模式：
 
-- **规划模型**：即当前会话的模型选择器，开启双模型后默认只读（禁止直接写入文件或执行命令），负责理解需求、调研代码、制定计划，并通过 `dispatch_worker` 工具派发任务、验收结果。
-- **工作模型**：在输入框右侧「工作 ▾」选择框中指定，执行时启动一个独立的 `spawn` 子代理，拥有完整工具集并运行所选模型。
-- **持久化默认**：在「工作 ▾」弹层中勾选「设为新会话默认」，所选工作模型会保存到 `$DSH_HOME/dual-model-orchestrator/defaults.json`，后续新会话自动沿用。
+- **规划模型**：即当前会话的模型选择器，开启双模型后默认只读（禁止直接写入文件或执行命令），负责调研并制定包含 `mode`、`replanIf` 与可选 `checkpoint` 的自包含执行计划，通过 `dispatch_worker` 下发，并在每次回交时进行 `[plan review]` 审阅。
+- **工作模型**：在输入框右侧「工作 ▾」选择框中指定，执行时启动独立 `spawn` 子代理，拥有完整工具集并按 `[HAND_BACK: completed|replan_needed|needs_decision|checkpoint]` 回交。
+- **阶段指示与持久化默认**：开关圆点颜色实时反映规划/执行/审阅阶段（日志折叠 `stateVersion: 3`），勾选「设为新会话默认」可保存到 `$DSH_HOME/dual-model-orchestrator/defaults.json`。
 
 ## 输入框控件
 

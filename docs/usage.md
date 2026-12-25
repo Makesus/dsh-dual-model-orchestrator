@@ -8,17 +8,32 @@ Detailed reference for `@local/dual-model-orchestrator`. For quick installation 
 
 | DSH Capability | Plugin Usage |
 | --- | --- |
-| `ctx.sessionProjections` | Registers `dualModel` projection (`stateVersion: 2`), folding standard `command/run`, `command/done`, and `tool/call` events into `{ enabled, planner, worker, dispatchCount }` |
+| `ctx.sessionProjections` | Registers `dualModel` projection (`stateVersion: 3`), folding standard `command/run`, `command/done`, `user/message`, `tool/call`, and `tool/result` events into `{ enabled, planner, worker, phase, dispatchCount, replanCount, lastOutcome }`. Supports both `getProjections()` and `stateOf()` defensively for DSH `0.4.0-alpha.1`. |
 | `ctx.commands` | Registers `/dual` slash command for toggling mode and managing session or default planner/worker routes |
 | `ctx.tools.guard()` | Synchronous read-only planner guard that blocks mutating/command/delegation tools on root sessions when dual-model mode is enabled |
-| `ctx.tools.register()` | Registers `dispatch_worker` (`host: 'independent'`) with structured input/output schemas and per-turn budget enforcement |
+| `ctx.tools.register()` | Registers `dispatch_worker` (`host: 'independent'`) with two-phase Plan/Execute schemas (`mode`, `replanIf`, `checkpoint`, `outcome`) and per-turn budget enforcement |
 | `ctx.subagents.startActivation()` | Launches an isolated `spawn` subagent (`delivery: 'caller'`) with `agentOptions` set to the resolved worker route |
-| `ctx.systemPrompt.section()` | Injects concise planner/worker orchestration guidance at order `3400` |
+| `ctx.systemPrompt.section()` | Injects the two-phase Plan/Execute & `[plan review]` protocol at order `3400` |
 | `ctx.connection.fetch.register()` | Serves `/api/dual-orchestrator/defaults` (`GET`/`POST`) and `/api/dual-orchestrator/models` (`GET`) for the browser UI |
-| `conversation.input.right` (client) | Mounts the `Dual` toggle chip, `Plan ▾` selector, and `Work ▾` selector into the composer toolbar |
+| `conversation.input.right` (client) | Mounts the `Dual` toggle chip (with Plan/Exec/Review dot state), `Plan ▾` selector, and `Work ▾` selector into the composer toolbar using DSH `0.4.0-alpha.1` `remote:session` / `remote:commands` service keys |
 | Filesystem | Persists global default routes and per-session baseline models in `$DSH_HOME/dual-model-orchestrator/defaults.json` |
 
-Data flow: composer action or `/dual` command → standard `command/run` + `command/done` session events → pure projection fold → host guard & `dispatch_worker` reads projection state → isolated worker subagent executes and returns structured evidence.
+Data flow: composer action or `/dual` command → standard `command/run` + `command/done` session events → pure projection fold (`phase`: `idle` → `planning` → `executing` → `reviewing`) → host guard & `dispatch_worker` reads projection state → isolated worker subagent executes and ends with `[HAND_BACK: completed|replan_needed|needs_decision|checkpoint]` → planner performs `[plan review]` and either dispatches `mode: "followup"` or reports back.
+
+## Two-Phase Plan/Execute Protocol
+
+`dispatch_worker` accepts:
+- `task` (required): self-contained execution plan for the worker model.
+- `mode` (optional): `plan_handoff` (full plan), `followup` (continuation/replan after `[plan review]`), or `quick` (small settled edit).
+- `replanIf` (optional): explicit triggers where the execution model must stop and hand back rather than improvising.
+- `checkpoint` (optional): milestone where the execution model pauses for planner review.
+
+Worker replies end with a structured tag parsed into `outcome`:
+- `[HAND_BACK: completed]` → `outcome: "completed"`
+- `[HAND_BACK: replan_needed]` → `outcome: "replan_needed"` (increments `replanCount`, prepends `[plan review]` guidance)
+- `[HAND_BACK: needs_decision]` → `outcome: "needs_decision"` (increments `replanCount`, prepends `[plan review]` guidance)
+- `[HAND_BACK: checkpoint]` → `outcome: "checkpoint"` (increments `replanCount`, prepends `[plan review]` guidance)
+- Non-`completed` `stopReason` without a non-completed tag → `outcome: "failed"` (`isError: true`, increments `replanCount`).
 
 ## Commands
 
@@ -88,4 +103,4 @@ Subagent sessions are never restricted by this guard.
 - Root sessions only: subagents cannot run `/dual` or call `dispatch_worker`.
 - Local persistence: `defaults.json` is written synchronously without cross-process locking.
 - Tool-name policy: `plannerReadOnly` guards known tool names via `ctx.tools.guard()`; custom third-party mutating tools not in the default list are not automatically blocked.
-- Single-version host target: only `0.3.0-rc.4` is listed in `compatibility.json`.
+- Single-version host target: only `0.4.0-alpha.1` is listed in `compatibility.json`.
